@@ -47,6 +47,7 @@ class Camera2VideoSource(
     private var sensorOrientation = 0
     private var cameraSize: Size? = null
     private var rotation = 0
+    private var frontCamera = false
     private var dstWidth = 0
     private var dstHeight = 0
     private val running = AtomicBoolean(false)
@@ -79,6 +80,7 @@ class Camera2VideoSource(
     private fun openCamera() {
         try {
             val wantFront = config.facing == CameraFacing.FRONT
+            frontCamera = wantFront
             val id = manager.cameraIdList.firstOrNull { id ->
                 val facing = manager.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.LENS_FACING)
@@ -98,11 +100,8 @@ class Camera2VideoSource(
                     return
                 }
             cameraSize = size
-            rotation = if (config.rotation >= 0) {
-                config.rotation
-            } else {
-                if (wantFront) (360 - sensorOrientation) % 360 else sensorOrientation
-            }
+            // 执法记录仪/摄像头默认横向 16:9；需要竖屏时在参数页手动选 90/270
+            rotation = if (config.rotation >= 0) config.rotation else 180
             val swap = rotation % 180 != 0
             dstWidth = if (swap) size.height else size.width
             dstHeight = if (swap) size.width else size.height

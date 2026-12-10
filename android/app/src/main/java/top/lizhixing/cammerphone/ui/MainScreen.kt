@@ -3,9 +3,11 @@ package top.lizhixing.cammerphone.ui
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,9 +30,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -56,6 +60,19 @@ import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.stream.StreamState
 import top.lizhixing.cammerphone.stream.TargetState
 import top.lizhixing.cammerphone.stream.TargetStatus
+import top.lizhixing.cammerphone.ui.theme.WebBorder
+import top.lizhixing.cammerphone.ui.theme.WebBlueBg
+import top.lizhixing.cammerphone.ui.theme.WebDisabledBg
+import top.lizhixing.cammerphone.ui.theme.WebError
+import top.lizhixing.cammerphone.ui.theme.WebErrorBg
+import top.lizhixing.cammerphone.ui.theme.WebPageBg
+import top.lizhixing.cammerphone.ui.theme.WebPrimary
+import top.lizhixing.cammerphone.ui.theme.WebSuccess
+import top.lizhixing.cammerphone.ui.theme.WebSuccessBg
+import top.lizhixing.cammerphone.ui.theme.WebTextPrimary
+import top.lizhixing.cammerphone.ui.theme.WebTextSecondary
+import top.lizhixing.cammerphone.ui.theme.WebWarning
+import top.lizhixing.cammerphone.ui.theme.WebWarningBg
 
 private val TAB_TITLES = listOf("预览", "目标", "参数", "日志")
 
@@ -75,26 +92,38 @@ fun MainScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .navigationBarsPadding(),
     ) {
-        Header(state)
-        Spacer(Modifier.height(8.dp))
-        TabRow(
-            selectedTabIndex = tab,
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.primary,
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.5.dp, WebBorder),
         ) {
-            TAB_TITLES.forEachIndexed { index, title ->
-                Tab(
-                    selected = tab == index,
-                    onClick = { tab = index },
-                    text = { Text(title, style = MaterialTheme.typography.labelLarge) },
-                )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Header(state)
+                Spacer(Modifier.height(6.dp))
+                TabRow(
+                    selectedTabIndex = tab,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = WebPrimary,
+                    divider = { HorizontalDivider(thickness = 0.5.dp, color = WebBorder) },
+                ) {
+                    TAB_TITLES.forEachIndexed { index, title ->
+                        Tab(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            text = {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (tab == index) WebPrimary else WebTextSecondary,
+                                )
+                            },
+                        )
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
             when (tab) {
                 0 -> PreviewTab(
                     config = config,
@@ -117,7 +146,7 @@ fun MainScreen(
 private fun Header(state: StreamState) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-            Text("CammerPhone", style = MaterialTheme.typography.headlineSmall)
+            Text("CammerPhone", style = MaterialTheme.typography.headlineSmall, color = WebTextPrimary)
             Text(
                 "手机 → 多平台实时推流",
                 style = MaterialTheme.typography.bodySmall,
@@ -130,21 +159,21 @@ private fun Header(state: StreamState) {
 
 @Composable
 private fun StatusPill(state: StreamState) {
-    val (color, text) = when {
-        state.starting -> Color(0xFFFFC857) to "启动中"
-        state.running -> Color(0xFF3DDC97) to "推流中"
-        state.lastError != null -> Color(0xFFFF6B6B) to "异常"
-        else -> Color(0xFF6B7785) to "已停止"
+    val (color, bg, text) = when {
+        state.starting -> Triple(WebWarning, WebWarningBg, "启动中")
+        state.running -> Triple(WebSuccess, WebSuccessBg, "推流中")
+        state.lastError != null -> Triple(WebError, WebErrorBg, "异常")
+        else -> Triple(WebTextSecondary, WebDisabledBg, "已停止")
     }
     Row(
         modifier = Modifier
-            .background(Color(0xFF162027), RoundedCornerShape(20.dp))
+            .background(bg, RoundedCornerShape(20.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).background(color, CircleShape))
         Spacer(Modifier.width(6.dp))
-        Text(text, style = MaterialTheme.typography.labelMedium)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
 
@@ -159,44 +188,60 @@ private fun PreviewTab(
     onSwitchCamera: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color.Black),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(300.dp),
-                contentAlignment = Alignment.Center,
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val aspect = when {
+                state.running && state.width > 0 && state.height > 0 -> state.width.toFloat() / state.height
+                config.video.rotation == 90 || config.video.rotation == 270 -> 9f / 16f
+                else -> 16f / 9f
+            }
+            val maxH = 300.dp
+            val h = (maxWidth / aspect).coerceAtMost(maxH)
+            val w = h * aspect
+            Card(
+                modifier = Modifier.width(w).height(h),
+                colors = CardDefaults.cardColors(containerColor = Color.Black),
+                shape = RoundedCornerShape(8.dp),
             ) {
-                CameraPreview(
-                    onPreviewSurface,
-                    Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(if (state.running && state.width > state.height) 16f / 9f else 9f / 16f),
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(Color(0xAA000000))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        if (state.running) "LIVE  ${state.width}x${state.height}@${state.fps}fps" else "摄像头预览",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (state.running) Color(0xFF3DDC97) else Color(0xFFB8C4CB),
+                CameraPreview(onPreviewSurface, Modifier.fillMaxSize())
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(0.5.dp, WebBorder),
+            shape = RoundedCornerShape(8.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(8.dp).background(
+                            if (state.running) WebSuccess else WebTextSecondary,
+                            CircleShape,
+                        )
                     )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        if (state.running) {
-                            "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
-                        } else {
-                            "${config.video.facing.label} · ${config.video.label} · 本机 $localIp"
-                        },
+                        if (state.running) "LIVE" else "摄像头预览",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.running) WebSuccess else WebTextSecondary,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (state.running) "${state.width}x${state.height}@${state.fps}fps" else config.video.label,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB8C4CB),
+                        color = WebTextSecondary,
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.running) {
+                        "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
+                    } else {
+                        "${config.video.facing.label} · 本机 $localIp"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebTextSecondary,
+                )
             }
         }
 
@@ -204,18 +249,19 @@ private fun PreviewTab(
             Button(
                 onClick = { if (state.running || state.starting) onStop() else onStart() },
                 modifier = Modifier.weight(1f).height(54.dp),
+                shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.running || state.starting) Color(0xFFB3261E) else Color(0xFF1F7A54),
+                    containerColor = if (state.running || state.starting) WebError else WebPrimary,
                 ),
             ) {
                 Text(if (state.running || state.starting) "停止推流" else "开始推流")
             }
-            OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.height(54.dp)) {
+            OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.height(54.dp), shape = RoundedCornerShape(8.dp)) {
                 Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置")
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 val enabled = config.targets.filter { it.enabled }
@@ -291,7 +337,7 @@ private fun TargetsTab(
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (target == null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
                 Column(Modifier.padding(14.dp)) {
                     Text("还没有推流目标")
                     TextButton(onClick = { onConfigChange(config.copy(targets = listOf(PushTarget()))) }) {
@@ -300,7 +346,7 @@ private fun TargetsTab(
                 }
             }
         } else {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(
@@ -428,7 +474,7 @@ private fun ParamsTab(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("前置镜像", modifier = Modifier.weight(1f))
+            Text("画面镜像（左右翻转）", modifier = Modifier.weight(1f))
             Switch(checked = v.mirror, enabled = !running, onCheckedChange = { onConfigChange(config.copy(video = v.copy(mirror = it))) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -463,6 +509,8 @@ private fun LogsTab(state: StreamState) {
         Card(
             modifier = Modifier.weight(1f),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(0.5.dp, WebBorder),
+            shape = RoundedCornerShape(8.dp),
         ) {
             Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("运行日志（最近 12 条）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
@@ -514,10 +562,10 @@ private fun ChoiceDropdown(
 }
 
 private fun targetColor(state: TargetState): Color = when (state) {
-    TargetState.STREAMING -> Color(0xFF3DDC97)
-    TargetState.CONNECTING, TargetState.RETRYING, TargetState.IDLE -> Color(0xFFFFC857)
-    TargetState.ERROR -> Color(0xFFFF6B6B)
-    TargetState.STOPPED -> Color(0xFF6B7785)
+    TargetState.STREAMING -> WebSuccess
+    TargetState.CONNECTING, TargetState.RETRYING, TargetState.IDLE -> WebWarning
+    TargetState.ERROR -> WebError
+    TargetState.STOPPED -> WebTextSecondary
 }
 
 private fun formatUptime(sec: Long): String {

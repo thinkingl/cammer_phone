@@ -144,12 +144,8 @@ class GlVideoRenderer(
                 core.makeCurrent(prev)
                 val (pw, ph) = core.querySurfaceSize(prev)
                 if (pw > 0 && ph > 0) {
-                    GLES20.glViewport(0, 0, pw, ph)
-                    GLES20.glClearColor(0f, 0f, 0f, 1f)
-                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-                    val (vx, vy, vw, vh) = fitCenter(pw, ph, dstWidth, dstHeight)
-                    GLES20.glViewport(vx, vy, vw, vh)
-                    r.draw(textureId, finalMatrix, vw, vh)
+                    // 预览 Surface 已按视频宽高比布局，直接铺满，避免二次缩放导致比例失真
+                    r.draw(textureId, finalMatrix, pw, ph)
                 }
                 core.swap(prev)
             }
@@ -158,18 +154,6 @@ class GlVideoRenderer(
         }
     }
 
-    private fun fitCenter(viewW: Int, viewH: Int, imageW: Int, imageH: Int): IntArray {
-        if (viewW <= 0 || viewH <= 0 || imageW <= 0 || imageH <= 0) return intArrayOf(0, 0, viewW, viewH)
-        val viewAspect = viewW.toFloat() / viewH
-        val imageAspect = imageW.toFloat() / imageH
-        return if (viewAspect > imageAspect) {
-            val w = (viewH * imageAspect).toInt()
-            intArrayOf((viewW - w) / 2, 0, w, viewH)
-        } else {
-            val h = (viewW / imageAspect).toInt()
-            intArrayOf(0, (viewH - h) / 2, viewW, h)
-        }
-    }
 
     fun release() {
         if (!started.get()) return

@@ -16,9 +16,9 @@ data class VideoConfig(
     val bitrateKbps: Int = 1500,
     val keyFrameIntervalSec: Int = 1,
     val facing: CameraFacing = CameraFacing.BACK,
-    /** -1 = 自动（按传感器方向）；0/90/180/270 = 手动覆盖 */
-    val rotation: Int = -1,
-    val mirror: Boolean = false,
+    /** -1 = 自动（当前按横向 180°）；0/90/180/270 = 手动覆盖 */
+    val rotation: Int = 180,
+    val mirror: Boolean = true,
 ) {
     val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
 }
@@ -114,8 +114,8 @@ object ConfigCodec {
                     keyFrameIntervalSec = v?.optInt("keyFrameIntervalSec", 1) ?: 1,
                     facing = runCatching { CameraFacing.valueOf(v?.optString("facing", "BACK") ?: "BACK") }
                         .getOrDefault(CameraFacing.BACK),
-                    rotation = v?.optInt("rotation", -1) ?: -1,
-                    mirror = v?.optBoolean("mirror", false) ?: false,
+                    rotation = v?.optInt("rotation", 180) ?: 180,
+                    mirror = v?.optBoolean("mirror", true) ?: true,
                 ),
                 audio = AudioConfig(
                     enabled = a?.optBoolean("enabled", true) ?: true,

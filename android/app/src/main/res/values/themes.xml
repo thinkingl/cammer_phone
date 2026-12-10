@@ -1,8 +1,8 @@
 <resources>
     <style name="Theme.CammerPhone" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FF000000</item>
-        <item name="android:statusBarColor">#FF000000</item>
-        <item name="android:navigationBarColor">#FF000000</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#FFF2F6FA</item>
+        <item name="android:statusBarColor">#FFF2F6FA</item>
+        <item name="android:navigationBarColor">#FF1D2129</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

@@ -25,6 +25,7 @@ class GlVideoRenderer(
     private val dstHeight: Int,
     private val rotationDeg: Int,
     private val mirror: Boolean,
+    private val crop: Boolean,
     private val onReady: (SurfaceTexture, Surface) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -45,8 +46,17 @@ class GlVideoRenderer(
     private val texMatrix = FloatArray(16)
     private val finalMatrix = FloatArray(16)
     private val rotationMatrix = FloatArray(16)
+    private val cropMatrix = FloatArray(16)
+    private val encoderMatrix = FloatArray(16)
+    private val previewMatrix = FloatArray(16)
+    private val imageAspect = if (rotationDeg % 180 == 0) {
+        srcWidth.toFloat() / srcHeight
+    } else {
+        srcHeight.toFloat() / srcWidth
+    }
     private val latch = CountDownLatch(1)
     private val started = AtomicBoolean(false)
+    private var loggedPreview = false
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -143,9 +153,10 @@ class GlVideoRenderer(
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
             Matrix.multiplyMM(finalMatrix, 0, rotationMatrix, 0, texMatrix, 0)
+            applyCrop(finalMatrix, dstWidth.toFloat() / dstHeight, encoderMatrix)
 
             core.makeCurrent(enc)
-            r.draw(textureId, finalMatrix, dstWidth, dstHeight)
+            r.draw(textureId, encoderMatrix, dstWidth, dstHeight)
             core.setPresentationTime(enc, st.timestamp)
             core.swap(enc)
 
@@ -154,8 +165,12 @@ class GlVideoRenderer(
                 core.makeCurrent(prev)
                 val (pw, ph) = core.querySurfaceSize(prev)
                 if (pw > 0 && ph > 0) {
-                    // 预览 Surface 已按视频宽高比布局，直接铺满，避免二次缩放导致比例失真
-                    r.draw(textureId, finalMatrix, pw, ph)
+                    if (!loggedPreview) {
+                        loggedPreview = true
+                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$imageAspect crop=$crop")
+                    }
+                    applyCrop(finalMatrix, pw.toFloat() / ph, previewMatrix)
+                    r.draw(textureId, previewMatrix, pw, ph)
                 }
                 core.swap(prev)
             }
@@ -164,6 +179,26 @@ class GlVideoRenderer(
         }
     }
 
+
+    /** 按目标宽高比居中裁切（crop=true）或拉伸（crop=false）。 */
+    private fun applyCrop(src: FloatArray, targetAspect: Float, out: FloatArray) {
+        if (!crop || targetAspect <= 0f || imageAspect <= 0f) {
+            System.arraycopy(src, 0, out, 0, 16)
+            return
+        }
+        var sx = 1f
+        var sy = 1f
+        if (imageAspect > targetAspect) {
+            sx = targetAspect / imageAspect
+        } else {
+            sy = imageAspect / targetAspect
+        }
+        Matrix.setIdentityM(cropMatrix, 0)
+        Matrix.translateM(cropMatrix, 0, 0.5f, 0.5f, 0f)
+        Matrix.scaleM(cropMatrix, 0, sx, sy, 1f)
+        Matrix.translateM(cropMatrix, 0, -0.5f, -0.5f, 0f)
+        Matrix.multiplyMM(out, 0, cropMatrix, 0, src, 0)
+    }
 
     fun release() {
         if (!started.get()) return

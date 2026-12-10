@@ -19,6 +19,8 @@ data class VideoConfig(
     /** -1 = 自动（根据传感器/设备方向）；0/90/180/270 = 手动覆盖。默认横向 0° */
     val rotation: Int = 0,
     val mirror: Boolean = true,
+    /** true=按目标比例居中裁切；false=拉伸填满 */
+    val crop: Boolean = true,
 ) {
     val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
 }
@@ -61,6 +63,7 @@ object ConfigCodec {
             put("facing", config.video.facing.name)
             put("rotation", config.video.rotation)
             put("mirror", config.video.mirror)
+            put("crop", config.video.crop)
         })
         root.put("audio", JSONObject().apply {
             put("enabled", config.audio.enabled)
@@ -116,6 +119,7 @@ object ConfigCodec {
                         .getOrDefault(CameraFacing.BACK),
                     rotation = v?.optInt("rotation", 0) ?: 0,
                     mirror = v?.optBoolean("mirror", true) ?: true,
+                    crop = v?.optBoolean("crop", true) ?: true,
                 ),
                 audio = AudioConfig(
                     enabled = a?.optBoolean("enabled", true) ?: true,

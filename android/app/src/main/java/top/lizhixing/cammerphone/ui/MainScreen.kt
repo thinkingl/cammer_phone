@@ -1,6 +1,7 @@
 package top.lizhixing.cammerphone.ui
 
 import android.graphics.SurfaceTexture
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
@@ -87,6 +88,7 @@ fun MainScreen(
     onSwitchCamera: () -> Unit,
     onRotate: () -> Unit,
     onToggleMirror: () -> Unit,
+    onToggleCrop: () -> Unit,
     onResetOrientation: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
 ) {
@@ -138,6 +140,7 @@ fun MainScreen(
                     onSwitchCamera = onSwitchCamera,
                     onRotate = onRotate,
                     onToggleMirror = onToggleMirror,
+                    onToggleCrop = onToggleCrop,
                     onResetOrientation = onResetOrientation,
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
@@ -194,6 +197,7 @@ private fun PreviewTab(
     onSwitchCamera: () -> Unit,
     onRotate: () -> Unit,
     onToggleMirror: () -> Unit,
+    onToggleCrop: () -> Unit,
     onResetOrientation: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,6 +277,7 @@ private fun PreviewTab(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = onRotate) { Text("旋转 90°") }
             TextButton(onClick = onToggleMirror) { Text(if (config.video.mirror) "镜像：开" else "镜像：关") }
+            TextButton(onClick = onToggleCrop) { Text(if (config.video.crop) "裁切" else "拉伸") }
             TextButton(onClick = onResetOrientation) { Text("重置方向") }
             Spacer(Modifier.weight(1f))
             Text(
@@ -319,6 +324,7 @@ private fun CameraPreview(onPreviewSurface: (Surface?) -> Unit, modifier: Modifi
             TextureView(ctx).apply {
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        Log.i("CameraPreview", "available ${width}x${height}")
                         st.setDefaultBufferSize(width, height)
                         val s = Surface(st)
                         surfaceRef[0] = s
@@ -493,6 +499,18 @@ private fun ParamsTab(
             ) {
                 onConfigChange(config.copy(video = v.copy(rotation = if (it == "自动") -1 else it.removeSuffix("°").toInt())))
             }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceDropdown(
+                "画面填充",
+                if (v.crop) "裁切" else "拉伸",
+                listOf("裁切", "拉伸"),
+                Modifier.weight(1f),
+                !running,
+            ) { text ->
+                onConfigChange(config.copy(video = v.copy(crop = text == "裁切")))
+            }
+            Spacer(Modifier.weight(1f))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("画面镜像（左右翻转）", modifier = Modifier.weight(1f))

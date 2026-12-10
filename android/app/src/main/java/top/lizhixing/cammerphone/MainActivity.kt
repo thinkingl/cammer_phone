@@ -136,6 +136,11 @@ class MainActivity : ComponentActivity() {
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
+            onToggleCrop = {
+                val updated = config.copy(video = config.video.copy(crop = !config.video.crop))
+                persist(updated)
+                if (state.running || state.starting) StreamingService.start(context)
+            },
             onResetOrientation = {
                 val updated = config.copy(video = config.video.copy(rotation = 0, mirror = true))
                 persist(updated)

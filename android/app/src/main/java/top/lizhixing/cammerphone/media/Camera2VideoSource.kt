@@ -135,8 +135,10 @@ class Camera2VideoSource(
                 (sensorOrientation - deviceRotation + 360) % 360
             }
             val swap = rotation % 180 != 0
-            dstWidth = if (swap) size.height else size.width
-            dstHeight = if (swap) size.width else size.height
+            // 编码/预览目标尺寸使用用户配置的分辨率，而不是摄像头采集尺寸；
+            // 采集尺寸可能为 4:3，由 GL 按目标比例裁切/拉伸。
+            dstWidth = if (swap) config.height else config.width
+            dstHeight = if (swap) config.width else config.height
             onLog("相机 $id ${size.width}x${size.height} 旋转 $rotation° -> ${dstWidth}x${dstHeight}")
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {
@@ -192,6 +194,7 @@ class Camera2VideoSource(
                 dstHeight = dstHeight,
                 rotationDeg = rotation,
                 mirror = config.mirror,
+                crop = config.crop,
                 onReady = { _: SurfaceTexture, surface: Surface ->
                     handler?.post { createSession(surface) }
                 },
@@ -264,14 +267,26 @@ class Camera2VideoSource(
     private fun chooseSize(map: StreamConfigurationMap?, w: Int, h: Int): Size? {
         val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: return null
         if (sizes.isEmpty()) return null
-        val targetAspect = w.toFloat() / h
         val targetArea = w.toLong() * h
-        val sameAspect = sizes.filter {
-            abs(it.width.toFloat() / it.height - targetAspect) < 0.03f &&
-                it.width.toLong() * it.height <= targetArea * 12 / 10
+        // 优先使用传感器原生 4:3 输出，再由 GL 按目标比例裁切/拉伸；
+        // 直接用 16:9 输出在部分机型上会被 HAL 拉伸，造成画面变形。
+        val nativeAspect = 4f / 3f
+        val candidates = sizes.filter {
+            val area = it.width.toLong() * it.height
+            area >= targetArea * 7 / 10 && area <= targetArea * 25 / 10
         }
-        return sameAspect.minByOrNull { abs(it.width - w) + abs(it.height - h) }
-            ?: sizes.minByOrNull { abs(it.width.toLong() * it.height - targetArea) }
+        val native = candidates.filter {
+            abs(it.width.toFloat() / it.height - nativeAspect) < 0.05f
+        }
+        if (native.isNotEmpty()) {
+            return native.minByOrNull { abs(it.width.toLong() * it.height - targetArea) }
+        }
+        // 没有 4:3 时退回最接近目标比例的尺寸
+        val targetAspect = w.toFloat() / h
+        return sizes.minByOrNull {
+            abs(it.width.toFloat() / it.height - targetAspect) * 1000f +
+                abs(it.width.toLong() * it.height - targetArea).toFloat() / targetArea
+        }
     }
 
     fun stop() {

@@ -21,7 +21,8 @@ cammer_phone/
 - 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道）
 - 画面方向：默认横向 0°；支持自动（传感器 + 设备方向）/ 手动 0/90/180/270，水平镜像可开关
 - 画面填充：裁切（默认，按目标比例居中裁切）/ 拉伸，可随时切换
-- 预览页提供「旋转 90° / 镜像 / 重置方向」快速校准按钮
+- 预览页提供「拍照」和「画面校准」弹窗（旋转 / 镜像 / 裁切 / 重置）
+- 拍照保存到 App 外部目录 `Android/data/top.lizhixing.cammerphone/files/Pictures/`
 - RTSP 推流客户端：OPTIONS / ANNOUNCE / SETUP / RECORD，RTP over TCP interleaved
 - 多推流目标：可同时向多个平台/路径推流，独立重连
 - 前台服务 + WakeLock + Wi-Fi Lock，锁屏/切后台继续推流

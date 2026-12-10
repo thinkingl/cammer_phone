@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -90,7 +91,9 @@ fun MainScreen(
     onToggleMirror: () -> Unit,
     onToggleCrop: () -> Unit,
     onResetOrientation: () -> Unit,
+    onTakePhoto: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
 ) {
     var tab by remember { mutableStateOf(0) }
     Column(
@@ -142,6 +145,8 @@ fun MainScreen(
                     onToggleMirror = onToggleMirror,
                     onToggleCrop = onToggleCrop,
                     onResetOrientation = onResetOrientation,
+                    onTakePhoto = onTakePhoto,
+                    onPreviewView = onPreviewView,
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
                 2 -> ParamsTab(config, state.running || state.starting, onConfigChange)
@@ -199,7 +204,10 @@ private fun PreviewTab(
     onToggleMirror: () -> Unit,
     onToggleCrop: () -> Unit,
     onResetOrientation: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
 ) {
+    var showCalibration by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val aspect = when {
@@ -215,7 +223,7 @@ private fun PreviewTab(
                 colors = CardDefaults.cardColors(containerColor = Color.Black),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                CameraPreview(onPreviewSurface, Modifier.fillMaxSize())
+                CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
             }
         }
 
@@ -244,6 +252,7 @@ private fun PreviewTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = WebTextSecondary,
                     )
+                    TextButton(onClick = { showCalibration = true }) { Text("画面校准") }
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -258,10 +267,10 @@ private fun PreviewTab(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { if (state.running || state.starting) onStop() else onStart() },
-                modifier = Modifier.weight(1f).height(54.dp),
+                modifier = Modifier.weight(1.5f).height(50.dp),
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (state.running || state.starting) WebError else WebPrimary,
@@ -269,22 +278,16 @@ private fun PreviewTab(
             ) {
                 Text(if (state.running || state.starting) "停止推流" else "开始推流")
             }
-            OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.height(54.dp), shape = RoundedCornerShape(8.dp)) {
-                Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置")
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onRotate) { Text("旋转 90°") }
-            TextButton(onClick = onToggleMirror) { Text(if (config.video.mirror) "镜像：开" else "镜像：关") }
-            TextButton(onClick = onToggleCrop) { Text(if (config.video.crop) "裁切" else "拉伸") }
-            TextButton(onClick = onResetOrientation) { Text("重置方向") }
-            Spacer(Modifier.weight(1f))
-            Text(
-                "当前 ${if (config.video.rotation < 0) "自动" else "${config.video.rotation}°"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = WebTextSecondary,
-            )
+            OutlinedButton(
+                onClick = onTakePhoto,
+                modifier = Modifier.weight(1f).height(50.dp),
+                shape = RoundedCornerShape(8.dp),
+            ) { Text("拍照") }
+            OutlinedButton(
+                onClick = onSwitchCamera,
+                modifier = Modifier.weight(1f).height(50.dp),
+                shape = RoundedCornerShape(8.dp),
+            ) { Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置") }
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
@@ -312,16 +315,50 @@ private fun PreviewTab(
             }
         }
         Spacer(Modifier.weight(1f))
+
+        if (showCalibration) {
+            AlertDialog(
+                onDismissRequest = { showCalibration = false },
+                title = { Text("画面校准") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "当前：旋转 ${if (config.video.rotation < 0) "自动" else "${config.video.rotation}°"} · " +
+                                "镜像 ${if (config.video.mirror) "开" else "关"} · " +
+                                "填充 ${if (config.video.crop) "裁切" else "拉伸"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WebTextSecondary,
+                        )
+                        OutlinedButton(onClick = onRotate, modifier = Modifier.fillMaxWidth()) { Text("旋转 90°") }
+                        OutlinedButton(onClick = onToggleMirror, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (config.video.mirror) "关闭镜像" else "开启镜像")
+                        }
+                        OutlinedButton(onClick = onToggleCrop, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (config.video.crop) "切换为拉伸" else "切换为裁切")
+                        }
+                        OutlinedButton(onClick = onResetOrientation, modifier = Modifier.fillMaxWidth()) { Text("重置方向（0° + 镜像开）") }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCalibration = false }) { Text("关闭") }
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun CameraPreview(onPreviewSurface: (Surface?) -> Unit, modifier: Modifier) {
+private fun CameraPreview(
+    onPreviewSurface: (Surface?) -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
+    modifier: Modifier,
+) {
     val surfaceRef = remember { arrayOfNulls<Surface>(1) }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             TextureView(ctx).apply {
+                onPreviewView(this)
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         Log.i("CameraPreview", "available ${width}x${height}")
@@ -346,6 +383,7 @@ private fun CameraPreview(onPreviewSurface: (Surface?) -> Unit, modifier: Modifi
                 }
             }
         },
+        onRelease = { onPreviewView(null) },
     )
 }
 

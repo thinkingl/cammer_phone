@@ -3,8 +3,13 @@ package top.lizhixing.cammerphone
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Environment
+import android.widget.TextView
+import android.widget.Toast
 import android.view.Surface
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -24,11 +29,17 @@ import top.lizhixing.cammerphone.config.CameraFacing
 import top.lizhixing.cammerphone.service.StreamingService
 import top.lizhixing.cammerphone.ui.MainScreen
 import top.lizhixing.cammerphone.ui.theme.CammerPhoneTheme
+import java.io.File
+import java.io.FileOutputStream
 import java.net.Inet4Address
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
     private val app: CammerApp get() = application as CammerApp
+    private var previewView: TextureView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,7 +57,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         app.engine.setPreviewSurface(null)
+        previewView = null
         super.onDestroy()
+    }
+
+    private fun takePhoto() {
+        val view = previewView
+        if (view == null || !view.isAvailable) {
+            Toast.makeText(this, "预览未就绪，请先开始推流", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bitmap = runCatching { view.bitmap }.getOrNull()
+        if (bitmap == null) {
+            Toast.makeText(this, "拍照失败", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: filesDir
+        dir.mkdirs()
+        val name = "cammer_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
+        val file = File(dir, name)
+        val ok = runCatching {
+            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        }.isSuccess
+        bitmap.recycle()
+        Toast.makeText(
+            this,
+            if (ok) "已拍照: ${file.absolutePath}" else "保存失败",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     @Composable
@@ -146,7 +184,9 @@ class MainActivity : ComponentActivity() {
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
+            onTakePhoto = ::takePhoto,
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
+            onPreviewView = { view -> previewView = view },
         )
     }
 }

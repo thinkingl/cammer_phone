@@ -1,6 +1,8 @@
 package top.lizhixing.cammerphone.stream
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +32,7 @@ class StreamEngine(private val context: Context) {
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private var statsThread: Thread? = null
     private var startedAt = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var previewSurface: Surface? = null
@@ -42,7 +45,18 @@ class StreamEngine(private val context: Context) {
     }
 
     fun start(config: AppConfig) {
-        if (running.get()) stop()
+        if (running.get()) {
+            // 先完整停止，给 Camera2 释放相机的窗口，再延迟重启，避免校准/切摄像头时打开失败
+            stop()
+            mainHandler.removeCallbacksAndMessages(null)
+            mainHandler.postDelayed({ startInternal(config) }, 800)
+            return
+        }
+        startInternal(config)
+    }
+
+    private fun startInternal(config: AppConfig) {
+        if (running.get()) return
         synchronized(logs) { logs.clear() }
         statuses.clear()
         startedAt = System.currentTimeMillis()
@@ -113,6 +127,7 @@ class StreamEngine(private val context: Context) {
     }
 
     fun stop() {
+        mainHandler.removeCallbacksAndMessages(null)
         if (!running.getAndSet(false)) return
         clients.forEach { runCatching { it.stop() } }
         clients.clear()

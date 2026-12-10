@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
                 if (state.running || state.starting) StreamingService.start(context)
             },
             onResetOrientation = {
-                val updated = config.copy(video = config.video.copy(rotation = -1, mirror = false))
+                val updated = config.copy(video = config.video.copy(rotation = 0, mirror = true))
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },

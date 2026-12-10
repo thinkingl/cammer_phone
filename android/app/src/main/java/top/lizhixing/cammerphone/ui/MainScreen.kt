@@ -1,0 +1,530 @@
+package top.lizhixing.cammerphone.ui
+
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.CameraFacing
+import top.lizhixing.cammerphone.config.PushTarget
+import top.lizhixing.cammerphone.stream.StreamState
+import top.lizhixing.cammerphone.stream.TargetState
+import top.lizhixing.cammerphone.stream.TargetStatus
+
+private val TAB_TITLES = listOf("预览", "目标", "参数", "日志")
+
+@Composable
+fun MainScreen(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+    onConfigChange: (AppConfig) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onPreviewSurface: (Surface?) -> Unit,
+) {
+    var tab by remember { mutableStateOf(0) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Header(state)
+        Spacer(Modifier.height(8.dp))
+        TabRow(
+            selectedTabIndex = tab,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary,
+        ) {
+            TAB_TITLES.forEachIndexed { index, title ->
+                Tab(
+                    selected = tab == index,
+                    onClick = { tab = index },
+                    text = { Text(title, style = MaterialTheme.typography.labelLarge) },
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            when (tab) {
+                0 -> PreviewTab(
+                    config = config,
+                    state = state,
+                    localIp = localIp,
+                    onPreviewSurface = onPreviewSurface,
+                    onStart = onStart,
+                    onStop = onStop,
+                    onSwitchCamera = onSwitchCamera,
+                )
+                1 -> TargetsTab(config, state, onConfigChange)
+                2 -> ParamsTab(config, state.running || state.starting, onConfigChange)
+                else -> LogsTab(state)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(state: StreamState) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("CammerPhone", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "手机 → 多平台实时推流",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        StatusPill(state)
+    }
+}
+
+@Composable
+private fun StatusPill(state: StreamState) {
+    val (color, text) = when {
+        state.starting -> Color(0xFFFFC857) to "启动中"
+        state.running -> Color(0xFF3DDC97) to "推流中"
+        state.lastError != null -> Color(0xFFFF6B6B) to "异常"
+        else -> Color(0xFF6B7785) to "已停止"
+    }
+    Row(
+        modifier = Modifier
+            .background(Color(0xFF162027), RoundedCornerShape(20.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(color, CircleShape))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun PreviewTab(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+    onPreviewSurface: (Surface?) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onSwitchCamera: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.Black),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CameraPreview(
+                    onPreviewSurface,
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(if (state.running && state.width > state.height) 16f / 9f else 9f / 16f),
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Color(0xAA000000))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        if (state.running) "LIVE  ${state.width}x${state.height}@${state.fps}fps" else "摄像头预览",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.running) Color(0xFF3DDC97) else Color(0xFFB8C4CB),
+                    )
+                    Text(
+                        if (state.running) {
+                            "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
+                        } else {
+                            "${config.video.facing.label} · ${config.video.label} · 本机 $localIp"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB8C4CB),
+                    )
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { if (state.running || state.starting) onStop() else onStart() },
+                modifier = Modifier.weight(1f).height(54.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state.running || state.starting) Color(0xFFB3261E) else Color(0xFF1F7A54),
+                ),
+            ) {
+                Text(if (state.running || state.starting) "停止推流" else "开始推流")
+            }
+            OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.height(54.dp)) {
+                Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置")
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                val enabled = config.targets.filter { it.enabled }
+                if (enabled.isEmpty()) {
+                    Text("没有启用的推流目标，请到「目标」页添加", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    val statuses = state.targets.associateBy { it.id }
+                    val streaming = enabled.count { statuses[it.id]?.state == TargetState.STREAMING }
+                    val totalKbps = enabled.sumOf { statuses[it.id]?.bitrateKbps ?: 0 }
+                    Text(
+                        "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(enabled.first().url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (enabled.size > 1) {
+                        Text("其余 ${enabled.size - 1} 个目标见「目标」页", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (state.lastError != null) {
+                    Text("最近错误: ${state.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun CameraPreview(onPreviewSurface: (Surface?) -> Unit, modifier: Modifier) {
+    val surfaceRef = remember { arrayOfNulls<Surface>(1) }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        st.setDefaultBufferSize(width, height)
+                        val s = Surface(st)
+                        surfaceRef[0] = s
+                        onPreviewSurface(s)
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        st.setDefaultBufferSize(width, height)
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        onPreviewSurface(null)
+                        surfaceRef[0]?.release()
+                        surfaceRef[0] = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun TargetsTab(
+    config: AppConfig,
+    state: StreamState,
+    onConfigChange: (AppConfig) -> Unit,
+) {
+    var page by remember { mutableStateOf(0) }
+    LaunchedEffect(config.targets.size) {
+        page = page.coerceIn(0, (config.targets.size - 1).coerceAtLeast(0))
+    }
+    val target = config.targets.getOrNull(page)
+    val status = state.targets.firstOrNull { it.id == target?.id }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (target == null) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("还没有推流目标")
+                    TextButton(onClick = { onConfigChange(config.copy(targets = listOf(PushTarget()))) }) {
+                        Text("+ 添加目标")
+                    }
+                }
+            }
+        } else {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(
+                            checked = target.enabled,
+                            onCheckedChange = { onConfigChange(config.replaceTarget(page, target.copy(enabled = it))) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = target.name,
+                            onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(name = it))) },
+                            label = { Text("名称") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = target.url,
+                        onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(url = it))) },
+                        label = { Text("RTSP 推流地址") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (status != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${status.state.label} · ${status.detail}" +
+                                    if (status.bitrateKbps > 0) " · ${status.bitrateKbps}kbps" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            val list = config.targets.toMutableList().also { it.removeAt(page) }
+                            onConfigChange(config.copy(targets = list.ifEmpty { listOf(PushTarget()) }))
+                        }) { Text("删除此目标") }
+                        Spacer(Modifier.weight(1f))
+                        if (state.running) {
+                            Text("修改后需重启推流", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) {
+                    Text("上一个")
+                }
+                Text("${page + 1} / ${config.targets.size}", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(
+                    onClick = { page = (page + 1).coerceAtMost(config.targets.size - 1) },
+                    enabled = page < config.targets.size - 1,
+                ) {
+                    Text("下一个")
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    val list = config.targets + PushTarget(
+                        name = "目标 ${config.targets.size + 1}",
+                        url = "rtsp://192.168.88.102:5544/cammer_phone_${config.targets.size + 1}",
+                    )
+                    onConfigChange(config.copy(targets = list))
+                    page = list.lastIndex
+                }) {
+                    Text("+ 添加")
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+private fun AppConfig.replaceTarget(index: Int, target: PushTarget): AppConfig {
+    val list = targets.toMutableList()
+    if (index in list.indices) list[index] = target
+    return copy(targets = list)
+}
+
+@Composable
+private fun ParamsTab(
+    config: AppConfig,
+    running: Boolean,
+    onConfigChange: (AppConfig) -> Unit,
+) {
+    val v = config.video
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceDropdown(
+                "分辨率", "${v.width}x${v.height}",
+                listOf("1920x1080", "1280x720", "960x540", "640x480"),
+                Modifier.weight(1f), !running,
+            ) { text ->
+                val (w, h) = text.split("x").map { it.toInt() }
+                onConfigChange(config.copy(video = v.copy(width = w, height = h)))
+            }
+            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "25fps", "30fps"), Modifier.weight(1f), !running) {
+                onConfigChange(config.copy(video = v.copy(fps = it.removeSuffix("fps").toInt())))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceDropdown(
+                "视频码率", "${v.bitrateKbps}kbps",
+                listOf("1000kbps", "1500kbps", "2000kbps", "3000kbps", "4000kbps"),
+                Modifier.weight(1f), !running,
+            ) {
+                onConfigChange(config.copy(video = v.copy(bitrateKbps = it.removeSuffix("kbps").toInt())))
+            }
+            ChoiceDropdown("关键帧", "${v.keyFrameIntervalSec}s", listOf("1s", "2s"), Modifier.weight(1f), !running) {
+                onConfigChange(config.copy(video = v.copy(keyFrameIntervalSec = it.removeSuffix("s").toInt())))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceDropdown("摄像头", v.facing.label, listOf("后置", "前置"), Modifier.weight(1f), !running) {
+                onConfigChange(config.copy(video = v.copy(facing = if (it == "前置") CameraFacing.FRONT else CameraFacing.BACK)))
+            }
+            ChoiceDropdown(
+                "画面旋转", if (v.rotation < 0) "自动" else "${v.rotation}°",
+                listOf("自动", "0°", "90°", "180°", "270°"),
+                Modifier.weight(1f), !running,
+            ) {
+                onConfigChange(config.copy(video = v.copy(rotation = if (it == "自动") -1 else it.removeSuffix("°").toInt())))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("前置镜像", modifier = Modifier.weight(1f))
+            Switch(checked = v.mirror, enabled = !running, onCheckedChange = { onConfigChange(config.copy(video = v.copy(mirror = it))) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("采集音频", modifier = Modifier.weight(1f))
+            Switch(checked = config.audio.enabled, enabled = !running, onCheckedChange = {
+                onConfigChange(config.copy(audio = config.audio.copy(enabled = it)))
+            })
+        }
+        if (config.audio.enabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceDropdown("采样率", "${config.audio.sampleRate}Hz", listOf("16000Hz", "32000Hz", "44100Hz"), Modifier.weight(1f), !running) {
+                    onConfigChange(config.copy(audio = config.audio.copy(sampleRate = it.removeSuffix("Hz").toInt())))
+                }
+                ChoiceDropdown(
+                    "声道", if (config.audio.channels == 1) "单声道" else "双声道",
+                    listOf("单声道", "双声道"), Modifier.weight(1f), !running,
+                ) {
+                    onConfigChange(config.copy(audio = config.audio.copy(channels = if (it == "双声道") 2 else 1)))
+                }
+            }
+        }
+        if (running) {
+            Text("编码参数在推流中不可修改，停止后生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun LogsTab(state: StreamState) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(
+            modifier = Modifier.weight(1f),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        ) {
+            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("运行日志（最近 12 条）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                val lines = state.logs.takeLast(12)
+                if (lines.isEmpty()) {
+                    Text("暂无日志", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    lines.forEach {
+                        Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (state.lastError != null) {
+                    Text("最近错误: ${state.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceDropdown(
+    label: String,
+    value: String,
+    options: List<String>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Text(value)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun targetColor(state: TargetState): Color = when (state) {
+    TargetState.STREAMING -> Color(0xFF3DDC97)
+    TargetState.CONNECTING, TargetState.RETRYING, TargetState.IDLE -> Color(0xFFFFC857)
+    TargetState.ERROR -> Color(0xFFFF6B6B)
+    TargetState.STOPPED -> Color(0xFF6B7785)
+}
+
+private fun formatUptime(sec: Long): String {
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+

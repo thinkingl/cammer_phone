@@ -1,0 +1,150 @@
+package top.lizhixing.cammerphone
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.Surface
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.CameraFacing
+import top.lizhixing.cammerphone.service.StreamingService
+import top.lizhixing.cammerphone.ui.MainScreen
+import top.lizhixing.cammerphone.ui.theme.CammerPhoneTheme
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+class MainActivity : ComponentActivity() {
+    private val app: CammerApp get() = application as CammerApp
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            CammerPhoneTheme {
+                androidx.compose.material3.Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                ) {
+                    AppRoot()
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        app.engine.setPreviewSurface(null)
+        super.onDestroy()
+    }
+
+    @Composable
+    private fun AppRoot() {
+        val context = LocalContext.current
+        val engine = app.engine
+        val store = app.configStore
+        val state by engine.state.collectAsStateWithLifecycle()
+        var config by remember { mutableStateOf(store.load()) }
+        var pendingStart by remember { mutableStateOf(false) }
+        val localIp = remember { localIpAddress() }
+
+        fun persist(newConfig: AppConfig) {
+            config = newConfig
+            store.save(newConfig)
+        }
+
+        fun hasCamera() = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        fun hasMic() = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val permissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) {
+            if (pendingStart) {
+                pendingStart = false
+                if (hasCamera() && (!config.audio.enabled || hasMic())) {
+                    StreamingService.start(context)
+                }
+            }
+        }
+
+        fun requestPermissions() {
+            val perms = buildList {
+                add(Manifest.permission.CAMERA)
+                if (config.audio.enabled) add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            permissionLauncher.launch(perms.toTypedArray())
+        }
+
+        fun start() {
+            persist(config)
+            if (!hasCamera() || (config.audio.enabled && !hasMic())) {
+                pendingStart = true
+                requestPermissions()
+                return
+            }
+            StreamingService.start(context)
+        }
+
+        fun stop() {
+            StreamingService.stop(context)
+        }
+
+        fun switchCamera() {
+            val next = config.video.facing.let {
+                if (it == CameraFacing.BACK) CameraFacing.FRONT else CameraFacing.BACK
+            }
+            val updated = config.copy(video = config.video.copy(facing = next))
+            persist(updated)
+            if (state.running || state.starting) {
+                StreamingService.start(context)
+            }
+        }
+
+        MainScreen(
+            config = config,
+            state = state,
+            localIp = localIp,
+            onConfigChange = ::persist,
+            onStart = ::start,
+            onStop = ::stop,
+            onSwitchCamera = ::switchCamera,
+            onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
+        )
+    }
+}
+
+private fun localIpAddress(): String {
+    fun from(name: String): String? = runCatching {
+        NetworkInterface.getByName(name)?.inetAddresses?.toList()
+            ?.filterIsInstance<Inet4Address>()
+            ?.firstOrNull { !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
+
+    from("wlan0")?.let { return it }
+    return runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull() ?: "0.0.0.0"
+}

@@ -1,1 +1,105 @@
-# cammer_phone
+# CammerPhone
+
+把 Android 手机变成网络摄像机 / 执法记录仪：采集前后摄像头画面和麦克风声音，硬件编码 H.264 + AAC，实时推送到监控平台和 x-media。
+
+一期（当前）只做 Android + 实时 RTSP 推流，已在本机 x-media 上跑通端到端链路。
+
+## 仓库结构
+
+```
+cammer_phone/
+├── android/        # Android App（Kotlin + Compose，minSdk 26）
+└── README.md
+```
+
+后续 iOS / macOS / Windows / Linux 等平台与 `android/` 平行建目录。协议层目前放在 Android 工程内，代码不依赖 Android API，后续可抽成 Kotlin Multiplatform 的 `commonMain`。
+
+## 当前能力
+
+- 前置 / 后置摄像头切换，720p / 1080p / 540p / 480p 可选
+- H.264 硬件编码（MediaCodec Surface 输入），帧率、码率、关键帧间隔可配
+- 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道）
+- 画面旋转（自动 / 0 / 90 / 180 / 270）、前置镜像
+- RTSP 推流客户端：OPTIONS / ANNOUNCE / SETUP / RECORD，RTP over TCP interleaved
+- 多推流目标：可同时向多个平台/路径推流，独立重连
+- 前台服务 + WakeLock + Wi-Fi Lock，锁屏/切后台继续推流
+- Compose UI：预览、推流状态、目标管理、编码参数、运行日志
+- 手机端编码为 **H.264 Baseline + AAC-LC**，x-media RTSP 输入可直接接收
+
+## 构建 / 安装
+
+```bash
+cd android
+./gradlew :app:assembleDebug
+adb -s 192.168.88.240:5555 install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s 192.168.88.240:5555 shell am start -n top.lizhixing.cammerphone/.MainActivity
+```
+
+包名：`top.lizhixing.cammerphone`。
+
+> 小米 MIX（Android 8）首次安装需要在开发者选项里打开「USB 安装」，安装时在手机上点「继续安装」。
+> 首次启动需要在手机上允许「相机」「麦克风」权限；MIUI 可能还需要在权限管理里允许相机/录音。
+
+## x-media 接入方式（推送）
+
+x-media 的 RTSP server（默认 `:5544`）支持接收 RTSP 推流（`OnAnnounce` 接受任意 path），但 x-media 的「RTSP 输入端」本身是拉流客户端。因此当前链路是：
+
+```
+手机 CammerPhone
+  │  RTSP ANNOUNCE + RTP/AVP/TCP
+  ▼
+x-media RTSP server :5544  (/cammer_phone)
+  │  x-media RTSP 输入（transport=tcp）拉同一 path
+  ▼
+x-media pipe → RTSP 输出 :5545 / HTTP-FLV / GB28181
+```
+
+手机 App 默认推流地址：
+
+```
+rtsp://192.168.88.102:5544/cammer_phone
+```
+
+x-media 本机开发环境对应的对象（本机测试时创建）：
+
+| 对象 | 配置 |
+|---|---|
+| RTSP 输入 | `rtsp://127.0.0.1:5544/cammer_phone`，`transport=tcp`，`reconnect=true` |
+| RTSP 输出 | `:5545`，`mode=server` |
+| Pipe | 输入 → 输出 |
+
+验证：
+
+```bash
+# x-media 输出拉流
+ffprobe -rtsp_transport tcp rtsp://127.0.0.1:5545/live/<output_id>
+
+# 直接看手机推流（需要另起一个 RTSP 接收端）
+ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
+```
+
+> 手机 App 的「RTSP 推流地址」在 UI 的「目标」页可改，支持添加多个目标。
+
+## 编码参数建议
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| 分辨率 | 1280x720 | 摄像头按传感器方向采集，推流输出按旋转后 720x1280（竖屏） |
+| 帧率 | 25 fps | H.264 Baseline |
+| 视频码率 | 1500 kbps | 可调 1000–4000 |
+| 关键帧 | 1 s | 新客户端/断线重连快速出图 |
+| 音频 | 16 kHz 单声道 AAC-LC 48 kbps | 语音场景足够，带宽友好 |
+
+## 已知限制 / 下一步
+
+- 一期只实现 RTSP 推流；RTSP Server（别人来拉）、ONVIF、GB28181 放后续。
+- ONVIF 不是媒体协议，而是设备发现/控制协议，后续会在 RTSP 基础上加 WS-Discovery + SOAP（Profile S）。
+- 二期 GB28181：复用 H.264/AAC 编码数据，新增 SIP UAC + MANSCDP XML + PS/RTP 封装；可参考 `x-media/server/internal/gb28181` 的 Go 实现。
+- iOS/桌面端需要重写采集/编码层，协议层可复用。
+- 当前 UI 每个 Tab 的内容控制在单屏内，避免 Android 8 + Adreno 在超长 Compose 内容下的合成异常；后续可改为分页/分屏硬件加速方案。
+
+## 测试设备
+
+- Xiaomi MIX（lithium），Android 8.0 / API 26，arm64-v8a
+- adb：`192.168.88.240:5555`
+- 本机：`192.168.88.102`，x-media `:18090`（HTTP）/ `:5544`（RTSP server）

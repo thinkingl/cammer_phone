@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Handler
+import android.view.OrientationEventListener
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
@@ -22,6 +23,8 @@ import android.view.Surface
 import androidx.core.content.ContextCompat
 import top.lizhixing.cammerphone.config.CameraFacing
 import top.lizhixing.cammerphone.config.VideoConfig
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -48,6 +51,11 @@ class Camera2VideoSource(
     private var cameraSize: Size? = null
     private var rotation = 0
     private var frontCamera = false
+    private var orientationListener: OrientationEventListener? = null
+    private val orientationLatch = CountDownLatch(1)
+
+    @Volatile
+    private var deviceRotation = 0
     private var dstWidth = 0
     private var dstHeight = 0
     private val running = AtomicBoolean(false)
@@ -61,6 +69,20 @@ class Camera2VideoSource(
             onError("没有相机权限")
             running.set(false)
             return
+        }
+        if (config.rotation < 0) {
+            orientationListener = object : OrientationEventListener(context) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    deviceRotation = when {
+                        orientation >= 315 || orientation < 45 -> 0
+                        orientation < 135 -> 90
+                        orientation < 225 -> 180
+                        else -> 270
+                    }
+                    orientationLatch.countDown()
+                }
+            }.also { runCatching { it.enable() } }
         }
         thread.start()
         handler = Handler(thread.looper)
@@ -93,6 +115,11 @@ class Camera2VideoSource(
             cameraId = id
             val chars = manager.getCameraCharacteristics(id)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            if (config.rotation < 0) {
+                runCatching { orientationLatch.await(600, TimeUnit.MILLISECONDS) }
+            }
+            orientationListener?.disable()
+            orientationListener = null
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val size = chooseSize(map, config.width, config.height)
                 ?: run {
@@ -100,8 +127,13 @@ class Camera2VideoSource(
                     return
                 }
             cameraSize = size
-            // 执法记录仪/摄像头默认横向 16:9；需要竖屏时在参数页手动选 90/270
-            rotation = if (config.rotation >= 0) config.rotation else 180
+            rotation = if (config.rotation >= 0) {
+                config.rotation
+            } else if (wantFront) {
+                (sensorOrientation + deviceRotation) % 360
+            } else {
+                (sensorOrientation - deviceRotation + 360) % 360
+            }
             val swap = rotation % 180 != 0
             dstWidth = if (swap) size.height else size.width
             dstHeight = if (swap) size.width else size.height
@@ -254,6 +286,8 @@ class Camera2VideoSource(
         runCatching { Thread.sleep(120) }
         encoder?.stop()
         encoder = null
+        orientationListener?.disable()
+        orientationListener = null
         handler?.removeCallbacksAndMessages(null)
         thread.quitSafely()
     }

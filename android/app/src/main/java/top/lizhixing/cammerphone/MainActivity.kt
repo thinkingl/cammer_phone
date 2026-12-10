@@ -125,6 +125,22 @@ class MainActivity : ComponentActivity() {
             onStart = ::start,
             onStop = ::stop,
             onSwitchCamera = ::switchCamera,
+            onRotate = {
+                val current = if (config.video.rotation < 0) 0 else config.video.rotation
+                val updated = config.copy(video = config.video.copy(rotation = (current + 90) % 360))
+                persist(updated)
+                if (state.running || state.starting) StreamingService.start(context)
+            },
+            onToggleMirror = {
+                val updated = config.copy(video = config.video.copy(mirror = !config.video.mirror))
+                persist(updated)
+                if (state.running || state.starting) StreamingService.start(context)
+            },
+            onResetOrientation = {
+                val updated = config.copy(video = config.video.copy(rotation = -1, mirror = false))
+                persist(updated)
+                if (state.running || state.starting) StreamingService.start(context)
+            },
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
         )
     }

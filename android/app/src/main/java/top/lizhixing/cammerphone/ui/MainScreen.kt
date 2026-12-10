@@ -85,6 +85,9 @@ fun MainScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSwitchCamera: () -> Unit,
+    onRotate: () -> Unit,
+    onToggleMirror: () -> Unit,
+    onResetOrientation: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
 ) {
     var tab by remember { mutableStateOf(0) }
@@ -133,6 +136,9 @@ fun MainScreen(
                     onStart = onStart,
                     onStop = onStop,
                     onSwitchCamera = onSwitchCamera,
+                    onRotate = onRotate,
+                    onToggleMirror = onToggleMirror,
+                    onResetOrientation = onResetOrientation,
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
                 2 -> ParamsTab(config, state.running || state.starting, onConfigChange)
@@ -186,6 +192,9 @@ private fun PreviewTab(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSwitchCamera: () -> Unit,
+    onRotate: () -> Unit,
+    onToggleMirror: () -> Unit,
+    onResetOrientation: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -259,6 +268,18 @@ private fun PreviewTab(
             OutlinedButton(onClick = onSwitchCamera, modifier = Modifier.height(54.dp), shape = RoundedCornerShape(8.dp)) {
                 Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置")
             }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onRotate) { Text("旋转 90°") }
+            TextButton(onClick = onToggleMirror) { Text(if (config.video.mirror) "镜像：开" else "镜像：关") }
+            TextButton(onClick = onResetOrientation) { Text("重置方向") }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "当前 ${if (config.video.rotation < 0) "自动" else "${config.video.rotation}°"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+            )
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {

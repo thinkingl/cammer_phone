@@ -107,8 +107,18 @@ class GlVideoRenderer(
         Matrix.translateM(rotationMatrix, 0, 0.5f, 0.5f, 0f)
         // 顺时针 rotationDeg：OpenGL 正角度为逆时针，所以取负
         Matrix.rotateM(rotationMatrix, 0, -rotationDeg.toFloat(), 0f, 0f, 1f)
-        if (mirror) Matrix.scaleM(rotationMatrix, 0, -1f, 1f, 1f)
         Matrix.translateM(rotationMatrix, 0, -0.5f, -0.5f, 0f)
+        if (mirror) {
+            // 镜像必须作用在旋转后的屏幕坐标系，否则旋转 180° 时会变成上下翻转
+            val flip = FloatArray(16)
+            Matrix.setIdentityM(flip, 0)
+            Matrix.translateM(flip, 0, 0.5f, 0.5f, 0f)
+            Matrix.scaleM(flip, 0, -1f, 1f, 1f)
+            Matrix.translateM(flip, 0, -0.5f, -0.5f, 0f)
+            val out = FloatArray(16)
+            Matrix.multiplyMM(out, 0, flip, 0, rotationMatrix, 0)
+            System.arraycopy(out, 0, rotationMatrix, 0, 16)
+        }
     }
 
     private fun applyPreviewSurface() {

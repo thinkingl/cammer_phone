@@ -29,6 +29,7 @@ data class StreamState(
     val previewAspect: Float = 0f,
     val previewWidth: Int = 0,
     val previewHeight: Int = 0,
+    val rotationDeg: Int = 0,
     val fps: Int = 0,
     val videoBitrateKbps: Int = 0,
     val audioEnabled: Boolean = false,

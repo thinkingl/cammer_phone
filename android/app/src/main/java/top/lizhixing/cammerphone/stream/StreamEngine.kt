@@ -193,6 +193,7 @@ class StreamEngine(private val context: Context) {
                         previewAspect = if (h.previewAspect > 0f) h.previewAspect else it.previewAspect,
                         previewWidth = if (h.previewWidth > 0) h.previewWidth else it.previewWidth,
                         previewHeight = if (h.previewHeight > 0) h.previewHeight else it.previewHeight,
+                        rotationDeg = h.rotationDeg,
                         uptimeSec = if (startedAt > 0) (now - startedAt) / 1000 else 0,
                         actualFps = (df / elapsed).toInt(),
                         sentKbps = kbps,

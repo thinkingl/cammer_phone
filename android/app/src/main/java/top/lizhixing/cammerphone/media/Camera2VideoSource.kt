@@ -163,6 +163,7 @@ class Camera2VideoSource(
             hub.previewWidth = previewW
             hub.previewHeight = previewH
             hub.previewAspect = previewW.toFloat() / previewH
+            hub.rotationDeg = rotation
             onLog("相机 $id ${size.width}x${size.height} 旋转 $rotation° -> ${dstWidth}x${dstHeight}")
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {

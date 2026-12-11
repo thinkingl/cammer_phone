@@ -16,6 +16,8 @@ class StreamHub {
     var previewHeight: Int = 0
     @Volatile
     var previewAspect: Float = 0f
+    @Volatile
+    var rotationDeg: Int = 0
 
     @Volatile
     var keyFrameRequester: (() -> Unit)? = null

@@ -153,7 +153,7 @@ fun MainScreen(
                     onPreviewView = onPreviewView,
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
-                2 -> ParamsTab(config, state.running || state.starting, onConfigChange)
+                2 -> ParamsTab(config, state, onConfigChange)
                 else -> LogsTab(state)
             }
         }
@@ -558,14 +558,23 @@ private fun AppConfig.replaceTarget(index: Int, target: PushTarget): AppConfig {
 @Composable
 private fun ParamsTab(
     config: AppConfig,
-    running: Boolean,
+    state: StreamState,
     onConfigChange: (AppConfig) -> Unit,
 ) {
+    val running = state.running || state.starting
     val v = config.video
+    val actualW = if (state.running && state.width > 0) state.width else v.width
+    val actualH = if (state.running && state.height > 0) state.height else v.height
     var showCustom by remember { mutableStateOf(false) }
     var customW by remember { mutableStateOf(v.width.toString()) }
     var customH by remember { mutableStateOf(v.height.toString()) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "配置基准 ${v.width}x${v.height} · 当前输出 ${actualW}x${actualH}" +
+                if (state.running) "（旋转 ${state.rotationDeg}°）" else "（自动方向运行后确定）",
+            style = MaterialTheme.typography.bodySmall,
+            color = WebTextSecondary,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceDropdown(
                 "分辨率", "${v.width}x${v.height}",

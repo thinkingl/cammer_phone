@@ -23,6 +23,7 @@ class StreamHub {
     var keyFrameRequester: (() -> Unit)? = null
 
     private val sinks = CopyOnWriteArrayList<FrameSink>()
+    private val pcmSinks = CopyOnWriteArrayList<(ByteArray, Int) -> Unit>()
 
     @Volatile
     var videoFrames: Long = 0
@@ -42,6 +43,22 @@ class StreamHub {
 
     fun removeSink(sink: FrameSink) {
         sinks.remove(sink)
+    }
+
+    /** 麦克风原始 PCM 的旁路，供语音对讲的 G.711 上行使用。 */
+    fun addPcmSink(sink: (ByteArray, Int) -> Unit) {
+        if (!pcmSinks.contains(sink)) pcmSinks.add(sink)
+    }
+
+    fun removePcmSink(sink: (ByteArray, Int) -> Unit) {
+        pcmSinks.remove(sink)
+    }
+
+    fun publishPcm(data: ByteArray, length: Int) {
+        if (pcmSinks.isEmpty()) return
+        for (sink in pcmSinks) {
+            runCatching { sink(data, length) }
+        }
     }
 
     fun publish(frame: EncodedFrame) {

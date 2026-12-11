@@ -1,10 +1,13 @@
 package top.lizhixing.cammerphone.protocol.gb28181
 
+import android.content.Context
 import android.util.Log
 import top.lizhixing.cammerphone.config.GbConfig
 import top.lizhixing.cammerphone.config.GbTransport
 import top.lizhixing.cammerphone.media.AudioCodecConfig
 import top.lizhixing.cammerphone.media.EncodedFrame
+import top.lizhixing.cammerphone.media.G711Law
+import top.lizhixing.cammerphone.media.GbTalkbackSession
 import top.lizhixing.cammerphone.media.FrameSink
 import top.lizhixing.cammerphone.media.NalUtil
 import top.lizhixing.cammerphone.media.StreamHub
@@ -27,6 +30,7 @@ import kotlin.random.Random
  * 信令 UDP，媒体 UDP；参考 x-media 的 gb28181/device 与 psmux 实现。
  */
 class Gb28181Client(
+    private val context: Context,
     private val config: GbConfig,
     private val hub: StreamHub,
     private val onStatus: (TargetStatus) -> Unit,
@@ -46,6 +50,7 @@ class Gb28181Client(
     private var localPort: Int = 0
     private var lifecycle: Thread? = null
     private var media: GbMediaSession? = null
+    private var talkback: GbTalkbackSession? = null
     private val responses = LinkedBlockingQueue<SipMessage>()
     private var cseq = Random.nextInt(1, 10000)
     private var registered = false
@@ -109,6 +114,8 @@ class Gb28181Client(
         }
         if (!running.getAndSet(false)) return
         registered = false
+        talkback?.stop()
+        talkback = null
         media?.stop()
         media = null
         runCatching { t?.close() }
@@ -310,8 +317,8 @@ class Gb28181Client(
 
     private fun handleRequest(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
         if ((msg.method == "INVITE" || msg.method == "BYE") && !isPlatformSource(addr)) {
+            // 可能来自平台旧绑定/其它目标，直接忽略，不能把 403 发到当前平台
             onLog("GB28181 忽略非平台 ${msg.method} ${addr.hostAddress}")
-            sendResponse(t, msg, 403, "", null)
             return
         }
         when (msg.method) {
@@ -325,6 +332,9 @@ class Gb28181Client(
                     "DeviceStatus" -> sendDeviceStatus(t, querySn)
                     "ConfigDownload" -> sendBasicParam(t, querySn)
                     "DeviceControl" -> sendControlAck(t, querySn)
+                    "Broadcast" -> Thread({
+                        handleBroadcast(t, msg)
+                    }, "gb-broadcast").apply { isDaemon = true; start() }
                     else -> onLog("GB28181 忽略 MESSAGE: $cmd")
                 }
             }
@@ -332,9 +342,11 @@ class Gb28181Client(
             "ACK" -> Unit
             "BYE" -> {
                 sendResponse(t, msg, 200, "", null)
+                talkback?.stop()
+                talkback = null
                 media?.stop()
                 media = null
-                report(TargetState.STREAMING, "在线，平台停止点播")
+                report(TargetState.STREAMING, "在线，平台停止点播/对讲")
             }
             "OPTIONS" -> sendResponse(t, msg, 200, "", null)
             "SUBSCRIBE" -> {
@@ -349,6 +361,11 @@ class Gb28181Client(
 
     private fun handleInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
         val sdp = msg.body
+        val talkbackOffer = parseTalkbackOffer(sdp)
+        if (talkbackOffer != null) {
+            handleTalkbackInvite(t, msg, addr, port, talkbackOffer)
+            return
+        }
         val mediaIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(sdp)?.groupValues?.getOrNull(1)?.trim()
             ?: addr.hostAddress
         val mLine = Regex("m=video\\s+(\\d+)\\s+([^\\s]+)").find(sdp) ?: run {
@@ -386,6 +403,155 @@ class Gb28181Client(
         if (host == config.platformIp) return true
         return runCatching { InetAddress.getByName(config.platformIp).hostAddress == host }
             .getOrDefault(false)
+    }
+
+    private fun handleTalkbackInvite(
+        t: SipTransport,
+        msg: SipMessage,
+        addr: InetAddress,
+        port: Int,
+        offer: TalkbackOffer,
+    ) {
+        if (offer.tcp) {
+            onLog("GB28181 对讲：TCP 媒体暂不支持")
+            sendResponse(t, msg, 488, "", null)
+            return
+        }
+        val codec = offer.codec
+        if (codec == null) {
+            onLog("GB28181 对讲：非 G.711 编码，忽略")
+            sendResponse(t, msg, 488, "", null)
+            return
+        }
+        val destIp = offer.connIp ?: addr.hostAddress ?: ""
+        val sendAudio = offer.recvOnly || (!offer.sendOnly)
+        val receiveAudio = !offer.recvOnly
+        if (sendAudio && hub.audioConfig == null) {
+            onLog("GB28181 对讲上行需要开启采集音频")
+        }
+        val audio = hub.audioConfig
+        val session = GbTalkbackSession(
+            context = context,
+            law = codec,
+            destIp = destIp,
+            destPort = offer.mediaPort,
+            ssrc = offer.ssrc,
+            sendAudio = sendAudio,
+            receiveAudio = receiveAudio,
+            hub = hub,
+            sourceSampleRate = audio?.sampleRate ?: 16000,
+            sourceChannels = audio?.channels ?: 1,
+            onLog = onLog,
+        )
+        talkback?.stop()
+        talkback = session
+        val direction = when {
+            offer.recvOnly -> "a=sendonly\r\n"
+            offer.sendOnly -> "a=recvonly\r\n"
+            else -> ""
+        }
+        val answer = buildTalkbackAnswer(
+            answerIp = publicIp ?: localIp,
+            deviceId = config.deviceId,
+            mediaPort = session.localPort,
+            ssrc = session.ssrc,
+            codec = codec,
+            direction = direction,
+        )
+        sendResponse(t, msg, 200, answer, "application/sdp")
+        session.start()
+        report(TargetState.STREAMING, "在线 · 对讲${if (receiveAudio) "播放" else ""}${if (sendAudio) "上行" else ""}")
+        onLog("GB28181 对讲：${codec.sdpName} $destIp:${offer.mediaPort} 收=$receiveAudio 发=$sendAudio")
+    }
+
+    private fun handleBroadcast(t: SipTransport, msg: SipMessage) {
+        val sourceId = Regex("<SourceID>(.*?)</SourceID>").find(msg.body)?.groupValues?.getOrNull(1)?.trim()
+        val targetId = Regex("<TargetID>(.*?)</TargetID>").find(msg.body)?.groupValues?.getOrNull(1)?.trim()
+        val sn = Regex("<SN>(.*?)</SN>").find(msg.body)?.groupValues?.getOrNull(1)?.trim() ?: "$sn"
+        if (sourceId.isNullOrBlank()) {
+            onLog("GB28181 语音广播缺少 SourceID")
+            return
+        }
+        if (!targetId.isNullOrBlank() &&
+            targetId != config.deviceId &&
+            targetId != config.channelId &&
+            targetId != config.alarmChannelId
+        ) {
+            onLog("GB28181 语音广播 TargetID 不匹配: $targetId")
+            return
+        }
+
+        val response = "<Response CmdType=\"Broadcast\" SN=\"$sn\">" +
+            "<DeviceID>${config.deviceId}</DeviceID><Result>OK</Result></Response>"
+        sendXml(response)
+
+        val codec = G711Law.ALAW
+        val session = GbTalkbackSession(
+            context = context,
+            law = codec,
+            destIp = "",
+            destPort = 0,
+            ssrc = 0,
+            sendAudio = false,
+            receiveAudio = true,
+            hub = hub,
+            sourceSampleRate = hub.audioConfig?.sampleRate ?: 16000,
+            sourceChannels = hub.audioConfig?.channels ?: 1,
+            onLog = onLog,
+        )
+        val sdp = buildTalkbackAnswer(
+            answerIp = publicIp ?: localIp,
+            deviceId = config.deviceId,
+            mediaPort = session.localPort,
+            ssrc = session.ssrc,
+            codec = codec,
+            direction = "",
+        )
+        val callId = "bcast${Random.nextInt()}@$localIp"
+        cseq++
+        val inviteCseq = cseq
+        val invite = buildRequest(
+            method = "INVITE",
+            requestUri = "sip:$sourceId@${config.platformIp}:${config.platformPort}",
+            toUser = sourceId,
+            callId = callId,
+            cseq = inviteCseq,
+            body = sdp,
+            contentType = "application/sdp",
+            auth = null,
+        )
+        invite.setHeader("Subject", "$sourceId:${session.ssrc},${config.deviceId}:0")
+        send(t, invite)
+        val resp = awaitResponse(callId, 5000)
+        if (resp == null || resp.status !in 200..299) {
+            onLog("GB28181 语音广播 INVITE 失败 ${resp?.status}")
+            session.stop()
+            return
+        }
+        // 平台 200 可能带媒体地址；先打洞，避免 NAT 丢弃平台下发的音频
+        val srcPort = Regex("m=audio\\s+(\\d+)").find(resp.body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val srcIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(resp.body)?.groupValues?.getOrNull(1)?.trim()
+        session.punch(srcIp ?: config.platformIp, srcPort ?: 0)
+
+        val ack = SipMessage()
+        ack.method = "ACK"
+        ack.requestUri = invite.requestUri
+        ack.setHeader(
+            "Via",
+            "SIP/2.0/${config.transport.name} $localIp:$localPort;branch=z9hG4bK${SipMessage.randomHex(12)}",
+        )
+        ack.setHeader("From", invite.header("From") ?: "<sip:${config.deviceId}@${config.sipDomain}>")
+        ack.setHeader("To", resp.header("To") ?: invite.header("To") ?: "")
+        ack.setHeader("Call-ID", callId)
+        ack.setHeader("CSeq", "$inviteCseq ACK")
+        ack.setHeader("Max-Forwards", "70")
+        send(t, ack)
+
+        talkback?.stop()
+        talkback = session
+        session.start()
+        report(TargetState.STREAMING, "在线 · 语音广播")
+        onLog("GB28181 语音广播：SourceID=$sourceId 已建立接收")
     }
 
     private fun buildSdp(mediaPort: Int, ssrc: Int): String = buildString {

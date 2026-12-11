@@ -19,7 +19,9 @@ cammer_phone/
 
 - 前置 / 后置摄像头切换，720p / 1080p / 540p / 480p 可选
 - H.264 硬件编码（MediaCodec Surface 输入），帧率、码率、关键帧间隔可配
-- 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道）
+- 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道），随 RTSP/GB28181 上行
+- GB28181 语音对讲：G.711 PCMA/PCMU 播放平台音频，麦克风 G.711 上行
+- 支持平台 direct audio-only INVITE 和 Broadcast 通知 + 设备 INVITE 两种对讲流程
 - 画面方向：默认自动（重力/设备方向），只旋转画面内容，不改变配置的输出分辨率
 - 旋转手机 / 改填充模式 / 改校准角度只更新 GL 变换，不重启编码器，也不断开 RTSP / GB28181 推流
 - 输出分辨率严格保持配置值（如 1280x720 始终输出 1280x720，不会自动变 720x1280）
@@ -130,6 +132,12 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
 
+## 音频与语音对讲
+
+上行 AAC 音频和 GB28181 G.711 对讲的设计、流程、限制和验证方式见：
+
+- [`docs/audio-talkback.md`](docs/audio-talkback.md)
+
 ## 测试环境
 
 平台、设备、通道、用户名/密码和网络地址记录在：
@@ -164,6 +172,8 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 - 二期 GB28181：复用 H.264/AAC 编码数据，新增 SIP UAC + MANSCDP XML + PS/RTP 封装；可参考 `x-media/server/internal/gb28181` 的 Go 实现。
 - iOS/桌面端需要重写采集/编码层，协议层可复用。
 - 当前 UI 每个 Tab 的内容控制在单屏内，避免 Android 8 + Adreno 在超长 Compose 内容下的合成异常；后续可改为分页/分屏硬件加速方案。
+- 语音对讲只支持 G.711 PCMA/PCMU；TCP 媒体对讲、G.722/AAC 对讲暂未支持。
+- 扬声器播放 + 麦克风上行可能产生回声，依赖设备系统回声消除。
 
 ## 测试设备
 

@@ -17,6 +17,7 @@ class AacEncoder(
     private val onConfig: (AudioCodecConfig) -> Unit,
     private val onFrame: (EncodedFrame) -> Unit,
     private val onError: (String) -> Unit,
+    private val onPcm: ((ByteArray, Int) -> Unit)? = null,
 ) {
     private companion object {
         const val TAG = "AacEncoder"
@@ -89,6 +90,7 @@ class AacEncoder(
             try {
                 val n = r.read(pcm, 0, pcm.size)
                 if (n <= 0) continue
+                onPcm?.invoke(pcm, n)
                 val inIdx = c.dequeueInputBuffer(10_000)
                 if (inIdx >= 0) {
                     val buf = c.getInputBuffer(inIdx)

@@ -119,6 +119,7 @@ class StreamEngine(private val context: Context) {
                 onConfig = { h.audioConfig = it },
                 onFrame = { h.publish(it) },
                 onError = ::onError,
+                onPcm = { data, len -> h.publishPcm(data, len) },
             )
             if (a.start()) {
                 audio = a
@@ -243,6 +244,7 @@ class StreamEngine(private val context: Context) {
                     detail = "注册中",
                 )
                 val client = Gb28181Client(
+                    context = context,
                     config = t.gb,
                     hub = h,
                     onStatus = { st ->

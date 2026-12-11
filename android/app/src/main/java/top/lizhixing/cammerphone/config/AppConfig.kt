@@ -138,8 +138,8 @@ data class GbConfig(
     val channelId: String = "32000000001320000203",
     val alarmChannelId: String = "32000000001340001381",
     val password: String = "Camapp2026",
-    /** SIP 用户名；测试设备为 camapp-test2，留空时使用设备 SIP ID */
-    val username: String = "camapp-test2",
+    /** SIP 认证用户名；留空时使用设备 SIP ID */
+    val username: String = "",
     /** SIP 信令传输协议 */
     val transport: GbTransport = GbTransport.UDP,
     val deviceName: String = "camapp-test2",

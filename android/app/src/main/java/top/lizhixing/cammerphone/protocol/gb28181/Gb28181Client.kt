@@ -51,6 +51,7 @@ class Gb28181Client(
     private var lastRegisterAt = 0L
     private var lastKeepaliveAt = 0L
     private var sn = 1
+    private var publicIp: String? = null
     private var lastStatus = TargetStatus(
         id = "gb28181",
         name = "GB28181",
@@ -171,6 +172,9 @@ class Gb28181Client(
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
             val msg = responses.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            msg.header("Via")?.let { via ->
+                Regex("received=([^;\\s]+)").find(via)?.groupValues?.getOrNull(1)?.let { publicIp = it }
+            }
             if (msg.status > 0 && msg.header("Call-ID") == callId) return msg
         }
         return null
@@ -310,9 +314,10 @@ class Gb28181Client(
 
     private fun buildSdp(mediaPort: Int, ssrc: Int): String = buildString {
         append("v=0\r\n")
-        append("o=${config.deviceId} 0 0 IN IP4 $localIp\r\n")
+        val answerIp = publicIp ?: localIp
+        append("o=${config.deviceId} 0 0 IN IP4 $answerIp\r\n")
         append("s=Play\r\n")
-        append("c=IN IP4 $localIp\r\n")
+        append("c=IN IP4 ${publicIp ?: localIp}\r\n")
         append("t=0 0\r\n")
         append("m=video $mediaPort RTP/AVP 96\r\n")
         append("a=sendonly\r\n")

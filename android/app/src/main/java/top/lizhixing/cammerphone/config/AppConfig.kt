@@ -91,6 +91,8 @@ data class GbConfig(
     val model: String = "CammerPhone",
     val firmware: String = "0.1.0",
     val heartbeatSec: Int = 60,
+    /** RTP 单包负载，NAT/VPN 路径建议 1200，避免 IP 分片被丢 */
+    val rtpMtu: Int = 1200,
 )
 
 data class AppConfig(
@@ -141,6 +143,7 @@ object ConfigCodec {
             put("model", config.gb.model)
             put("firmware", config.gb.firmware)
             put("heartbeatSec", config.gb.heartbeatSec)
+            put("rtpMtu", config.gb.rtpMtu)
         })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
@@ -225,6 +228,7 @@ object ConfigCodec {
                     model = g?.optString("model", "CammerPhone") ?: "CammerPhone",
                     firmware = g?.optString("firmware", "0.1.0") ?: "0.1.0",
                     heartbeatSec = g?.optInt("heartbeatSec", 60) ?: 60,
+                    rtpMtu = g?.optInt("rtpMtu", 1200) ?: 1200,
                 ),
             )
         }.getOrDefault(AppConfig())

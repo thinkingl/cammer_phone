@@ -26,12 +26,12 @@ class GbMediaSession(
 ) : FrameSink {
     private companion object {
         const val TAG = "GbMedia"
-        const val MTU = 1400
     }
 
     val localPort: Int
     private val socket = DatagramSocket()
     private val muxer = PsMuxer()
+    private val mtu = config.rtpMtu.coerceIn(400, 1400)
     private val running = AtomicBoolean(false)
     private val ssrcInt = if (ssrc == 0) Random.nextInt() else ssrc
     private var seq = Random.nextInt(0x10000)
@@ -134,7 +134,7 @@ class GbMediaSession(
     private fun sendRtp(ps: ByteArray, ts: Long) {
         var off = 0
         while (off < ps.size) {
-            val end = minOf(off + MTU, ps.size)
+            val end = minOf(off + mtu, ps.size)
             val marker = end == ps.size
             val pkt = ByteArray(12 + end - off)
             pkt[0] = 0x80.toByte()

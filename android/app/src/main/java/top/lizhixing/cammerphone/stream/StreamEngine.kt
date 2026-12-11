@@ -32,6 +32,8 @@ class StreamEngine(private val context: Context) {
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private var statsThread: Thread? = null
     private var startedAt = 0L
+    @Volatile
+    private var currentConfig = top.lizhixing.cammerphone.config.AppConfig()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -57,6 +59,7 @@ class StreamEngine(private val context: Context) {
 
     private fun startInternal(config: AppConfig) {
         if (running.get()) return
+        currentConfig = config
         synchronized(logs) { logs.clear() }
         statuses.clear()
         startedAt = System.currentTimeMillis()
@@ -84,6 +87,7 @@ class StreamEngine(private val context: Context) {
             hub = h,
             onLog = ::log,
             onError = ::onError,
+            onOrientationChanged = { restartForOrientation() },
         )
         camera = cam
         cam.setPreviewSurface(previewSurface)
@@ -154,6 +158,11 @@ class StreamEngine(private val context: Context) {
 
     fun requestKeyFrame() {
         camera?.requestKeyFrame()
+    }
+
+    private fun restartForOrientation() {
+        if (currentConfig.video.rotation >= 0) return
+        start(currentConfig)
     }
 
     private fun startStats() {

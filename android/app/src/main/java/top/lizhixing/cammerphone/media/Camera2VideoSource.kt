@@ -34,6 +34,7 @@ class Camera2VideoSource(
     private val hub: StreamHub,
     private val onLog: (String) -> Unit,
     private val onError: (String) -> Unit,
+    private val onOrientationChanged: () -> Unit,
 ) {
     private companion object {
         const val TAG = "Camera2Source"
@@ -56,6 +57,9 @@ class Camera2VideoSource(
 
     @Volatile
     private var deviceRotation = 0
+    @Volatile
+    private var opened = false
+    private var orientationRestart = Runnable { }
     private var dstWidth = 0
     private var dstHeight = 0
     private val running = AtomicBoolean(false)
@@ -71,16 +75,27 @@ class Camera2VideoSource(
             return
         }
         if (config.rotation < 0) {
+            orientationRestart = Runnable {
+                if (running.get() && config.rotation < 0) onOrientationChanged()
+            }
             orientationListener = object : OrientationEventListener(context) {
                 override fun onOrientationChanged(orientation: Int) {
                     if (orientation == ORIENTATION_UNKNOWN) return
-                    deviceRotation = when {
+                    val next = when {
                         orientation >= 315 || orientation < 45 -> 0
                         orientation < 135 -> 90
                         orientation < 225 -> 180
                         else -> 270
                     }
-                    orientationLatch.countDown()
+                    if (next != deviceRotation) {
+                        deviceRotation = next
+                        orientationLatch.countDown()
+                        if (opened) {
+                            // 旋转过程中会连续变化，稳定 600ms 后再重启管线
+                            handler?.removeCallbacks(orientationRestart)
+                            handler?.postDelayed(orientationRestart, 600)
+                        }
+                    }
                 }
             }.also { runCatching { it.enable() } }
         }
@@ -116,10 +131,8 @@ class Camera2VideoSource(
             val chars = manager.getCameraCharacteristics(id)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             if (config.rotation < 0) {
-                runCatching { orientationLatch.await(600, TimeUnit.MILLISECONDS) }
+                runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
             }
-            orientationListener?.disable()
-            orientationListener = null
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val size = chooseSize(map, config.width, config.height)
                 ?: run {
@@ -148,6 +161,7 @@ class Camera2VideoSource(
                         return
                     }
                     device = camera
+                    opened = true
                     setupPipeline()
                 }
 
@@ -301,8 +315,10 @@ class Camera2VideoSource(
         runCatching { Thread.sleep(120) }
         encoder?.stop()
         encoder = null
+        opened = false
         orientationListener?.disable()
         orientationListener = null
+        handler?.removeCallbacks(orientationRestart)
         handler?.removeCallbacksAndMessages(null)
         thread.quitSafely()
     }

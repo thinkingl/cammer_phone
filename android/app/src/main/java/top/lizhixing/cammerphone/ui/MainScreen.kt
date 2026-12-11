@@ -354,28 +354,46 @@ private fun CameraPreview(
     modifier: Modifier,
 ) {
     val surfaceRef = remember { arrayOfNulls<Surface>(1) }
+    val lastSize = remember { intArrayOf(0, 0) }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             TextureView(ctx).apply {
                 onPreviewView(this)
+                fun publishSurface(st: SurfaceTexture, width: Int, height: Int) {
+                    if (width <= 0 || height <= 0) return
+                    if (width == lastSize[0] && height == lastSize[1]) return
+                    lastSize[0] = width
+                    lastSize[1] = height
+                    st.setDefaultBufferSize(width, height)
+                    val s = Surface(st)
+                    val old = surfaceRef[0]
+                    surfaceRef[0] = s
+                    onPreviewSurface(s)
+                    if (old != null && old != s) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            runCatching { old.release() }
+                        }, 1000)
+                    }
+                }
+
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         Log.i("CameraPreview", "available ${width}x${height}")
-                        st.setDefaultBufferSize(width, height)
-                        val s = Surface(st)
-                        surfaceRef[0] = s
-                        onPreviewSurface(s)
+                        publishSurface(st, width, height)
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                        st.setDefaultBufferSize(width, height)
+                        Log.i("CameraPreview", "sizeChanged ${width}x${height}")
+                        publishSurface(st, width, height)
                     }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                         onPreviewSurface(null)
                         surfaceRef[0]?.release()
                         surfaceRef[0] = null
+                        lastSize[0] = 0
+                        lastSize[1] = 0
                         return true
                     }
 

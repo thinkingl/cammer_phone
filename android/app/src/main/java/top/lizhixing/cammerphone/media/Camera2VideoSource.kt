@@ -51,6 +51,7 @@ class Camera2VideoSource(
     private var sensorOrientation = 0
     private var cameraSize: Size? = null
     private var rotation = 0
+    private var outputPortrait = false
     private var frontCamera = false
     private var orientationListener: OrientationEventListener? = null
     private val orientationLatch = CountDownLatch(1)
@@ -146,20 +147,28 @@ class Camera2VideoSource(
                     return
                 }
             cameraSize = size
-            rotation = if (config.rotation >= 0) {
-                config.rotation
-            } else if (wantFront) {
+            // 输出方向跟随设备重力方向；旋转角用于把内容转正。
+            // 注意：Camera2 的 SurfaceTexture transform 在部分 ROM 上已经包含 90° 旋转，
+            // 因此自动模式在这里额外抵消 -90°，避免预览被再转 90°。
+            outputPortrait = if (config.rotation >= 0) {
+                config.rotation % 180 != 0
+            } else {
+                deviceRotation == 0 || deviceRotation == 180
+            }
+            val rawRotation = if (wantFront) {
                 (sensorOrientation + deviceRotation) % 360
             } else {
                 (sensorOrientation - deviceRotation + 360) % 360
             }
-            val swap = rotation % 180 != 0
-            // 编码/预览目标尺寸使用用户配置的分辨率，而不是摄像头采集尺寸；
-            // 采集尺寸可能为 4:3，由 GL 按目标比例裁切/拉伸。
-            dstWidth = if (swap) targetH else targetW
-            dstHeight = if (swap) targetW else targetH
-            val previewW = if (swap) size.height else size.width
-            val previewH = if (swap) size.width else size.height
+            rotation = if (config.rotation >= 0) {
+                config.rotation
+            } else {
+                (rawRotation - 90 + 360) % 360
+            }
+            dstWidth = if (outputPortrait) targetH else targetW
+            dstHeight = if (outputPortrait) targetW else targetH
+            val previewW = if (outputPortrait) size.height else size.width
+            val previewH = if (outputPortrait) size.width else size.height
             hub.previewWidth = previewW
             hub.previewHeight = previewH
             hub.previewAspect = previewW.toFloat() / previewH
@@ -221,6 +230,11 @@ class Camera2VideoSource(
                 rotationDeg = rotation,
                 mirror = config.mirror,
                 crop = config.crop,
+                imageAspect = if (outputPortrait) {
+                    cameraSize!!.height.toFloat() / cameraSize!!.width
+                } else {
+                    cameraSize!!.width.toFloat() / cameraSize!!.height
+                },
                 onReady = { _: SurfaceTexture, surface: Surface ->
                     handler?.post { createSession(surface) }
                 },

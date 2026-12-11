@@ -26,6 +26,7 @@ class GlVideoRenderer(
     private val rotationDeg: Int,
     private val mirror: Boolean,
     private val crop: Boolean,
+    private val imageAspect: Float,
     private val onReady: (SurfaceTexture, Surface) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -49,14 +50,10 @@ class GlVideoRenderer(
     private val cropMatrix = FloatArray(16)
     private val encoderMatrix = FloatArray(16)
     private val previewMatrix = FloatArray(16)
-    private val imageAspect = if (rotationDeg % 180 == 0) {
-        srcWidth.toFloat() / srcHeight
-    } else {
-        srcHeight.toFloat() / srcWidth
-    }
     private val latch = CountDownLatch(1)
     private val started = AtomicBoolean(false)
     private var loggedPreview = false
+    private var loggedMatrix = false
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -152,6 +149,10 @@ class GlVideoRenderer(
         try {
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
+            if (!loggedMatrix) {
+                loggedMatrix = true
+                Log.i(TAG, "texMatrix=" + texMatrix.joinToString(",") + " rotation=$rotationDeg imageAspect=$imageAspect")
+            }
             Matrix.multiplyMM(finalMatrix, 0, rotationMatrix, 0, texMatrix, 0)
             applyCrop(finalMatrix, dstWidth.toFloat() / dstHeight, encoderMatrix)
 

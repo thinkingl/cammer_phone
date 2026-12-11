@@ -161,8 +161,9 @@ class Camera2VideoSource(
                 (sensorOrientation - deviceRotation + 360) % 360
             }
             rotation = if (config.rotation >= 0) config.rotation else rawRotation
-            dstWidth = if (outputPortrait) targetH else targetW
-            dstHeight = if (outputPortrait) targetW else targetH
+            // 输出分辨率严格使用配置值，不跟随设备方向自动交换宽高。
+            dstWidth = targetW
+            dstHeight = targetH
             val previewW = if (outputPortrait) size.height else size.width
             val previewH = if (outputPortrait) size.width else size.height
             hub.previewWidth = previewW

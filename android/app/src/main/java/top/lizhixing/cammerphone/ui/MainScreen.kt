@@ -214,19 +214,13 @@ private fun PreviewTab(
     var showCalibration by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val targetAspect = when {
+            // 输出分辨率固定为配置值；预览窗口使用同一比例，并显示最终裁切/拉伸后的画面，
+            // 保证预览与推流码流完全一致。
+            val aspect = when {
                 state.running && state.width > 0 && state.height > 0 -> state.width.toFloat() / state.height
-                config.video.rotation == 90 || config.video.rotation == 270 -> 9f / 16f
+                config.video.height > 0 -> config.video.width.toFloat() / config.video.height
                 else -> 16f / 9f
             }
-            val fullAspect = when {
-                state.running && state.previewAspect > 0f -> state.previewAspect
-                config.video.rotation == 90 || config.video.rotation == 270 -> 3f / 4f
-                else -> 4f / 3f
-            }
-            // 裁切模式：预览完整摄像头画面，并画出编码裁切框（方案 1）
-            // 拉伸模式：预览直接显示被拉伸后的最终画面（方案 2）
-            val aspect = if (config.video.crop) fullAspect else targetAspect
             val maxH = 300.dp
             val h = (maxWidth / aspect).coerceAtMost(maxH)
             val w = h * aspect
@@ -235,12 +229,7 @@ private fun PreviewTab(
                 colors = CardDefaults.cardColors(containerColor = Color.Black),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
-                    if (config.video.crop) {
-                        CropGuide(fullAspect, targetAspect, Modifier.fillMaxSize())
-                    }
-                }
+                CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
             }
         }
 
@@ -364,32 +353,6 @@ private fun PreviewTab(
     }
 }
 
-@Composable
-private fun CropGuide(fullAspect: Float, targetAspect: Float, modifier: Modifier) {
-    if (fullAspect <= 0f || targetAspect <= 0f) return
-    Canvas(modifier) {
-        var cw = size.width
-        var ch = size.height
-        if (fullAspect > targetAspect) {
-            cw = size.width * (targetAspect / fullAspect)
-        } else {
-            ch = size.height * (fullAspect / targetAspect)
-        }
-        val left = (size.width - cw) / 2f
-        val top = (size.height - ch) / 2f
-        val mask = Color(0x66000000)
-        drawRect(mask, Offset(0f, 0f), Size(size.width, top))
-        drawRect(mask, Offset(0f, top + ch), Size(size.width, size.height - (top + ch)))
-        drawRect(mask, Offset(0f, top), Size(left, ch))
-        drawRect(mask, Offset(left + cw, top), Size(size.width - (left + cw), ch))
-        drawRect(
-            color = WebPrimary,
-            topLeft = Offset(left, top),
-            size = Size(cw, ch),
-            style = Stroke(width = 2.dp.toPx()),
-        )
-    }
-}
 
 @Composable
 private fun CameraPreview(
@@ -570,8 +533,8 @@ private fun ParamsTab(
     var customH by remember { mutableStateOf(v.height.toString()) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "配置基准 ${v.width}x${v.height} · 当前输出 ${actualW}x${actualH}" +
-                if (state.running) "（旋转 ${state.rotationDeg}°）" else "（自动方向运行后确定）",
+            "输出分辨率 ${v.width}x${v.height}" +
+                if (state.running) "（内容旋转 ${state.rotationDeg}°）" else "",
             style = MaterialTheme.typography.bodySmall,
             color = WebTextSecondary,
         )

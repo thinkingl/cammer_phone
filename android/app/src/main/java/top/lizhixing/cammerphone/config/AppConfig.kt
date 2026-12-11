@@ -76,10 +76,28 @@ data class PushTarget(
     }
 }
 
+data class GbConfig(
+    val enabled: Boolean = true,
+    val platformIp: String = "172.16.240.76",
+    val platformPort: Int = 33001,
+    val platformId: String = "32000000002000000000",
+    val sipDomain: String = "3200000000",
+    val deviceId: String = "32000000001120000046",
+    val channelId: String = "32000000001320000203",
+    val alarmChannelId: String = "32000000001340001381",
+    val password: String = "Camapp2026",
+    val deviceName: String = "camapp-test2",
+    val manufacturer: String = "CammerPhone",
+    val model: String = "CammerPhone",
+    val firmware: String = "0.1.0",
+    val heartbeatSec: Int = 60,
+)
+
 data class AppConfig(
     val video: VideoConfig = VideoConfig(),
     val audio: AudioConfig = AudioConfig(),
     val targets: List<PushTarget> = listOf(PushTarget()),
+    val gb: GbConfig = GbConfig(),
 )
 
 object ConfigCodec {
@@ -107,6 +125,22 @@ object ConfigCodec {
             put("sampleRate", config.audio.sampleRate)
             put("channels", config.audio.channels)
             put("bitrateKbps", config.audio.bitrateKbps)
+        })
+        root.put("gb", JSONObject().apply {
+            put("enabled", config.gb.enabled)
+            put("platformIp", config.gb.platformIp)
+            put("platformPort", config.gb.platformPort)
+            put("platformId", config.gb.platformId)
+            put("sipDomain", config.gb.sipDomain)
+            put("deviceId", config.gb.deviceId)
+            put("channelId", config.gb.channelId)
+            put("alarmChannelId", config.gb.alarmChannelId)
+            put("password", config.gb.password)
+            put("deviceName", config.gb.deviceName)
+            put("manufacturer", config.gb.manufacturer)
+            put("model", config.gb.model)
+            put("firmware", config.gb.firmware)
+            put("heartbeatSec", config.gb.heartbeatSec)
         })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
@@ -145,6 +179,7 @@ object ConfigCodec {
                     }
                 }
             }.ifEmpty { listOf(PushTarget()) }
+            val g = root.optJSONObject("gb")
             AppConfig(
                 video = VideoConfig(
                     width = v?.optInt("width", 1280) ?: 1280,
@@ -175,6 +210,22 @@ object ConfigCodec {
                     bitrateKbps = a?.optInt("bitrateKbps", 48) ?: 48,
                 ),
                 targets = targets,
+                gb = GbConfig(
+                    enabled = g?.optBoolean("enabled", true) ?: true,
+                    platformIp = g?.optString("platformIp", "172.16.240.76") ?: "172.16.240.76",
+                    platformPort = g?.optInt("platformPort", 33001) ?: 33001,
+                    platformId = g?.optString("platformId", "32000000002000000000") ?: "32000000002000000000",
+                    sipDomain = g?.optString("sipDomain", "3200000000") ?: "3200000000",
+                    deviceId = g?.optString("deviceId", "32000000001120000046") ?: "32000000001120000046",
+                    channelId = g?.optString("channelId", "32000000001320000203") ?: "32000000001320000203",
+                    alarmChannelId = g?.optString("alarmChannelId", "32000000001340001381") ?: "32000000001340001381",
+                    password = g?.optString("password", "Camapp2026") ?: "Camapp2026",
+                    deviceName = g?.optString("deviceName", "camapp-test2") ?: "camapp-test2",
+                    manufacturer = g?.optString("manufacturer", "CammerPhone") ?: "CammerPhone",
+                    model = g?.optString("model", "CammerPhone") ?: "CammerPhone",
+                    firmware = g?.optString("firmware", "0.1.0") ?: "0.1.0",
+                    heartbeatSec = g?.optInt("heartbeatSec", 60) ?: 60,
+                ),
             )
         }.getOrDefault(AppConfig())
     }

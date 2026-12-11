@@ -13,6 +13,7 @@ import top.lizhixing.cammerphone.media.AacEncoder
 import top.lizhixing.cammerphone.media.Camera2VideoSource
 import top.lizhixing.cammerphone.media.StreamHub
 import top.lizhixing.cammerphone.protocol.RtspPushClient
+import top.lizhixing.cammerphone.protocol.gb28181.Gb28181Client
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
@@ -29,6 +30,7 @@ class StreamEngine(private val context: Context) {
     private var camera: Camera2VideoSource? = null
     private var audio: AacEncoder? = null
     private val clients = Collections.synchronizedList(ArrayList<RtspPushClient>())
+    private var gbClient: Gb28181Client? = null
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private var statsThread: Thread? = null
     private var startedAt = 0L
@@ -109,6 +111,22 @@ class StreamEngine(private val context: Context) {
             }
         }
 
+        if (config.gb.enabled) {
+            statuses["gb28181"] = TargetStatus(
+                id = "gb28181",
+                name = "GB28181",
+                url = "${config.gb.platformIp}:${config.gb.platformPort}",
+                state = TargetState.CONNECTING,
+                detail = "注册中",
+            )
+            gbClient = Gb28181Client(
+                config = config.gb,
+                hub = h,
+                onStatus = { st -> statuses[st.id] = st; publishState() },
+                onLog = ::log,
+            ).also { it.start() }
+        }
+
         val enabled = config.targets.filter { it.enabled && it.url.isNotBlank() }
         if (enabled.isEmpty()) log("没有启用的推流目标")
         for (t in enabled) {
@@ -135,6 +153,9 @@ class StreamEngine(private val context: Context) {
         if (!running.getAndSet(false)) return
         clients.forEach { runCatching { it.stop() } }
         clients.clear()
+        runCatching { gbClient?.stop() }
+        gbClient = null
+        statuses.remove("gb28181")
         runCatching { camera?.stop() }
         camera = null
         runCatching { audio?.stop() }

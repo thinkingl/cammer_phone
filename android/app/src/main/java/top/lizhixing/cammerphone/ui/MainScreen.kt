@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -80,7 +81,7 @@ import top.lizhixing.cammerphone.ui.theme.WebTextSecondary
 import top.lizhixing.cammerphone.ui.theme.WebWarning
 import top.lizhixing.cammerphone.ui.theme.WebWarningBg
 
-private val TAB_TITLES = listOf("预览", "目标", "参数", "日志")
+private val TAB_TITLES = listOf("预览", "目标", "参数", "国标", "日志")
 
 @Composable
 fun MainScreen(
@@ -154,6 +155,7 @@ fun MainScreen(
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
                 2 -> ParamsTab(config, state, onConfigChange)
+                3 -> GbTab(config, state, onConfigChange)
                 else -> LogsTab(state)
             }
         }
@@ -703,6 +705,101 @@ private fun ParamsTab(
             dismissButton = { TextButton(onClick = { showCustom = false }) { Text("取消") } },
         )
     }
+}
+
+@Composable
+private fun GbTab(
+    config: AppConfig,
+    state: StreamState,
+    onConfigChange: (AppConfig) -> Unit,
+) {
+    val gb = config.gb
+    val running = state.running || state.starting
+    val status = state.targets.firstOrNull { it.id == "gb28181" }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("GB28181 接入", style = MaterialTheme.typography.titleSmall, color = WebPrimary)
+                Text(
+                    "关键字段：设备 SIP ID / 通道 SIP ID；保存后重新开始推流生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebTextSecondary,
+                )
+            }
+            Switch(
+                checked = gb.enabled,
+                enabled = !running,
+                onCheckedChange = { onConfigChange(config.copy(gb = gb.copy(enabled = it))) },
+            )
+        }
+        if (status != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
+                Spacer(Modifier.width(6.dp))
+                Text("${status.state.label} · ${status.detail}", style = MaterialTheme.typography.bodySmall, color = WebTextSecondary)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("平台 IP", gb.platformIp, Modifier.weight(1.6f), !running) {
+                onConfigChange(config.copy(gb = gb.copy(platformIp = it)))
+            }
+            GbField("端口", gb.platformPort.toString(), Modifier.weight(1f), !running, number = true) {
+                it.toIntOrNull()?.let { p -> onConfigChange(config.copy(gb = gb.copy(platformPort = p))) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("SIP 域", gb.sipDomain, Modifier.weight(1f), !running, number = true) {
+                onConfigChange(config.copy(gb = gb.copy(sipDomain = it)))
+            }
+            GbField("设备名称", gb.deviceName, Modifier.weight(1f), !running) {
+                onConfigChange(config.copy(gb = gb.copy(deviceName = it)))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("设备 SIP ID", gb.deviceId, Modifier.weight(1f), !running, number = true) {
+                onConfigChange(config.copy(gb = gb.copy(deviceId = it)))
+            }
+            GbField("通道 SIP ID", gb.channelId, Modifier.weight(1f), !running, number = true) {
+                onConfigChange(config.copy(gb = gb.copy(channelId = it)))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.weight(1f), !running, number = true) {
+                onConfigChange(config.copy(gb = gb.copy(alarmChannelId = it)))
+            }
+            GbField("密码", gb.password, Modifier.weight(1f), !running, password = true) {
+                onConfigChange(config.copy(gb = gb.copy(password = it)))
+            }
+        }
+        Text(
+            "平台 ID ${gb.platformId}，心跳 ${gb.heartbeatSec}s；媒体发送为 PS/RTP(UDP) 96。",
+            style = MaterialTheme.typography.bodySmall,
+            color = WebTextSecondary,
+        )
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun GbField(
+    label: String,
+    value: String,
+    modifier: Modifier,
+    enabled: Boolean,
+    number: Boolean = false,
+    password: Boolean = false,
+    onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
+        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        modifier = modifier,
+    )
 }
 
 @Composable

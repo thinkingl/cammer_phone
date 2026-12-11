@@ -222,9 +222,10 @@ private fun PreviewTab(
                 config.video.height > 0 -> config.video.width.toFloat() / config.video.height
                 else -> 16f / 9f
             }
+            val previewRotation = config.video.rotationFor(config.video.facing == CameraFacing.FRONT)
             val fullAspect = when {
                 state.running && state.previewAspect > 0f -> state.previewAspect
-                config.video.rotation == 90 || config.video.rotation == 270 -> 3f / 4f
+                previewRotation == 90 || previewRotation == 270 -> 3f / 4f
                 else -> 4f / 3f
             }
             val aspect = if (config.video.crop) fullAspect else targetAspect
@@ -341,15 +342,15 @@ private fun PreviewTab(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "当前：旋转 ${if (config.video.rotation < 0) "自动" else "${config.video.rotation}°"} · " +
-                                "镜像 ${if (config.video.mirror) "开" else "关"} · " +
+                            "当前：旋转 ${if (config.video.rotationFor(config.video.facing == CameraFacing.FRONT) < 0) "自动" else "${config.video.rotationFor(config.video.facing == CameraFacing.FRONT)}°"} · " +
+                                "镜像 ${if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "开" else "关"} · " +
                                 "填充 ${if (config.video.crop) "裁切" else "拉伸"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = WebTextSecondary,
                         )
                         OutlinedButton(onClick = onRotate, modifier = Modifier.fillMaxWidth()) { Text("旋转 90°") }
                         OutlinedButton(onClick = onToggleMirror, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (config.video.mirror) "关闭镜像" else "开启镜像")
+                            Text(if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "关闭镜像" else "开启镜像")
                         }
                         OutlinedButton(onClick = onToggleCrop, modifier = Modifier.fillMaxWidth()) {
                             Text(if (config.video.crop) "切换为拉伸" else "切换为裁切")
@@ -608,11 +609,12 @@ private fun ParamsTab(
                 onConfigChange(config.copy(video = v.copy(facing = if (it == "前置") CameraFacing.FRONT else CameraFacing.BACK)))
             }
             ChoiceDropdown(
-                "画面旋转", if (v.rotation < 0) "自动" else "${v.rotation}°",
+                "画面旋转", if (v.rotationFor(v.facing == CameraFacing.FRONT) < 0) "自动" else "${v.rotationFor(v.facing == CameraFacing.FRONT)}°",
                 listOf("自动", "0°", "90°", "180°", "270°"),
                 Modifier.weight(1f), !running,
             ) {
-                onConfigChange(config.copy(video = v.copy(rotation = if (it == "自动") -1 else it.removeSuffix("°").toInt())))
+                val next = if (it == "自动") -1 else it.removeSuffix("°").toInt()
+                onConfigChange(config.copy(video = v.withRotationFor(v.facing == CameraFacing.FRONT, next)))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -629,7 +631,7 @@ private fun ParamsTab(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("画面镜像（左右翻转）", modifier = Modifier.weight(1f))
-            Switch(checked = v.mirror, enabled = !running, onCheckedChange = { onConfigChange(config.copy(video = v.copy(mirror = it))) })
+            Switch(checked = v.mirrorFor(v.facing == CameraFacing.FRONT), enabled = !running, onCheckedChange = { onConfigChange(config.copy(video = v.withMirrorFor(v.facing == CameraFacing.FRONT, it))) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("采集音频", modifier = Modifier.weight(1f))

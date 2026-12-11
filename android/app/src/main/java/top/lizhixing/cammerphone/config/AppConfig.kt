@@ -1,5 +1,6 @@
 package top.lizhixing.cammerphone.config
 
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -7,6 +8,17 @@ import java.util.UUID
 enum class CameraFacing(val label: String) {
     BACK("后置"),
     FRONT("前置"),
+}
+
+/**
+ * 已知设备的相机校准档案。未知设备一律使用自动方向，用户可在 App 内校准并持久化。
+ */
+object CameraProfiles {
+    private val isMix = Build.MODEL.equals("MIX", true) || Build.DEVICE.equals("lithium", true)
+    val defaultFrontRotation: Int = if (isMix) 270 else -1
+    val defaultFrontMirror: Boolean = false
+    val defaultBackRotation: Int = -1
+    val defaultBackMirror: Boolean = isMix
 }
 
 data class VideoConfig(
@@ -21,7 +33,19 @@ data class VideoConfig(
     val mirror: Boolean = true,
     /** true=按目标比例居中裁切；false=拉伸填满 */
     val crop: Boolean = true,
+    /** 各摄像头独立校准；-1=自动，0/90/180/270=固定旋转 */
+    val frontRotation: Int = CameraProfiles.defaultFrontRotation,
+    val frontMirror: Boolean = CameraProfiles.defaultFrontMirror,
+    val backRotation: Int = CameraProfiles.defaultBackRotation,
+    val backMirror: Boolean = CameraProfiles.defaultBackMirror,
 ) {
+    fun rotationFor(front: Boolean): Int = if (front) frontRotation else backRotation
+    fun mirrorFor(front: Boolean): Boolean = if (front) frontMirror else backMirror
+    fun withRotationFor(front: Boolean, value: Int): VideoConfig =
+        if (front) copy(frontRotation = value) else copy(backRotation = value)
+    fun withMirrorFor(front: Boolean, value: Boolean): VideoConfig =
+        if (front) copy(frontMirror = value) else copy(backMirror = value)
+
     val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
 }
 
@@ -64,6 +88,10 @@ object ConfigCodec {
             put("rotation", config.video.rotation)
             put("mirror", config.video.mirror)
             put("crop", config.video.crop)
+            put("frontRotation", config.video.frontRotation)
+            put("frontMirror", config.video.frontMirror)
+            put("backRotation", config.video.backRotation)
+            put("backMirror", config.video.backMirror)
         })
         root.put("audio", JSONObject().apply {
             put("enabled", config.audio.enabled)
@@ -120,6 +148,14 @@ object ConfigCodec {
                     rotation = v?.optInt("rotation", -1) ?: -1,
                     mirror = v?.optBoolean("mirror", true) ?: true,
                     crop = v?.optBoolean("crop", true) ?: true,
+                    frontRotation = v?.optInt("frontRotation", CameraProfiles.defaultFrontRotation)
+                        ?: CameraProfiles.defaultFrontRotation,
+                    frontMirror = v?.optBoolean("frontMirror", CameraProfiles.defaultFrontMirror)
+                        ?: CameraProfiles.defaultFrontMirror,
+                    backRotation = v?.optInt("backRotation", CameraProfiles.defaultBackRotation)
+                        ?: CameraProfiles.defaultBackRotation,
+                    backMirror = v?.optBoolean("backMirror", CameraProfiles.defaultBackMirror)
+                        ?: CameraProfiles.defaultBackMirror,
                 ),
                 audio = AudioConfig(
                     enabled = a?.optBoolean("enabled", true) ?: true,

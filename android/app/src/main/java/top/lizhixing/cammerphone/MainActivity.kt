@@ -164,13 +164,16 @@ class MainActivity : ComponentActivity() {
             onStop = ::stop,
             onSwitchCamera = ::switchCamera,
             onRotate = {
-                val current = if (config.video.rotation < 0) 0 else config.video.rotation
-                val updated = config.copy(video = config.video.copy(rotation = (current + 90) % 360))
+                val front = config.video.facing == CameraFacing.FRONT
+                val current = config.video.rotationFor(front)
+                val base = if (current < 0) 0 else current
+                val updated = config.copy(video = config.video.withRotationFor(front, (base + 90) % 360))
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
             onToggleMirror = {
-                val updated = config.copy(video = config.video.copy(mirror = !config.video.mirror))
+                val front = config.video.facing == CameraFacing.FRONT
+                val updated = config.copy(video = config.video.withMirrorFor(front, !config.video.mirrorFor(front)))
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
@@ -180,7 +183,12 @@ class MainActivity : ComponentActivity() {
                 if (state.running || state.starting) StreamingService.start(context)
             },
             onResetOrientation = {
-                val updated = config.copy(video = config.video.copy(rotation = -1, mirror = true))
+                val front = config.video.facing == CameraFacing.FRONT
+                val updated = config.copy(
+                    video = config.video
+                        .withRotationFor(front, -1)
+                        .withMirrorFor(front, if (front) false else true),
+                )
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },

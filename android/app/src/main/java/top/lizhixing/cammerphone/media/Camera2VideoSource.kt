@@ -75,9 +75,10 @@ class Camera2VideoSource(
             running.set(false)
             return
         }
-        if (config.rotation < 0) {
+        val calibRotation = config.rotationFor(config.facing == CameraFacing.FRONT)
+        if (calibRotation < 0) {
             orientationRestart = Runnable {
-                if (running.get() && config.rotation < 0) onOrientationChanged()
+                if (running.get() && config.rotationFor(config.facing == CameraFacing.FRONT) < 0) onOrientationChanged()
             }
             orientationListener = object : OrientationEventListener(context) {
                 override fun onOrientationChanged(orientation: Int) {
@@ -131,7 +132,8 @@ class Camera2VideoSource(
             cameraId = id
             val chars = manager.getCameraCharacteristics(id)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            if (config.rotation < 0) {
+            val calibRotation = config.rotationFor(wantFront)
+            if (calibRotation < 0) {
                 runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
             }
             val resolvable = H264Encoder.resolveSize(config.width, config.height)
@@ -160,7 +162,7 @@ class Camera2VideoSource(
             } else {
                 (sensorOrientation - deviceRotation + 360) % 360
             }
-            rotation = if (config.rotation >= 0) config.rotation else rawRotation
+            rotation = if (calibRotation >= 0) calibRotation else rawRotation
             // 输出分辨率严格使用配置值，不跟随设备方向自动交换宽高。
             dstWidth = targetW
             dstHeight = targetH
@@ -225,7 +227,7 @@ class Camera2VideoSource(
                 dstWidth = dstWidth,
                 dstHeight = dstHeight,
                 rotationDeg = rotation,
-                mirror = config.mirror,
+                mirror = config.mirrorFor(frontCamera),
                 crop = config.crop,
                 imageAspect = if (outputPortrait) {
                     cameraSize!!.height.toFloat() / cameraSize!!.width

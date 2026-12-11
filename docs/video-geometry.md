@@ -245,7 +245,40 @@ guide.height / boxH == Ho / Vh   // Ac < At
 guide.width  / boxW == Wo / Vw   // Ac > At
 ```
 
-### 5.2 预览自身的二次缩放
+### 5.2 旋转手机不重启推流
+
+旋转手机只改变 `θ`、`Ac` 和填充区域，**编码分辨率、码率、帧率、关键帧间隔都不变**，
+服务端不需要感知，也不应该重连。
+
+实现路径：
+
+```text
+OrientationEventListener
+  -> Camera2VideoSource.applyOrientation()
+  -> GlVideoRenderer.updateTransform(rotation, mirror, fillMode, aspect)
+  -> 下一帧用新的 R(φ) 和 viewport 绘制
+```
+
+- `GlVideoRenderer` 的 `SurfaceTexture`、EGL context、编码器 input surface 全部保持不变；
+- RTSP ANNOUNCE/RECORD、GB28181 REGISTER/INVITE 和 RTP 会话全部保持不变；
+- 每帧重新解析 `SurfaceTexture` transform，避免旋转后 display rotation 变化导致 `T` 变了而应用层还按首帧角度计算；
+- 预览卡片比例通过 `onPreviewGeometryChanged` 立即更新，`TextureView` 尺寸变化只重建预览
+  EGL surface，不影响编码器。
+
+「是否需要重建管线」的判定收敛到
+`VideoConfig.requiresEncoderRestart(next)`：
+
+| 变化 | 是否重启编码器/推流 |
+|---|---|
+| 旋转、镜像、填充模式、校准 offset、镜像开关 | 否 |
+| 分辨率、帧率、码率、关键帧间隔、前后摄切换 | 是（当前实现） |
+
+> 编码参数变化后续也应该走媒体层带内更新：
+> RTSP 保持会话并发送新的 SPS/PPS（必要时 re-ANNOUNCE / SET_PARAMETER），
+> GB28181 在 PS 里携带新的 SPS/PPS 或对已有 SIP 会话 re-INVITE。
+> 当前代码在 `StreamEngine.updateVideoTransform()` 里留了 TODO，先保证旋转/裁切/校准不中断。
+
+### 5.3 预览自身的二次缩放
 
 `TextureView` 的 Surface buffer 尺寸必须等于 View 尺寸，并且卡片比例要与
 `VideoGeometry` 使用的比例一致。否则 GL 里比例对了，`TextureView` 又会把
@@ -352,3 +385,4 @@ android/app/build/geometry-samples/
 | 日期 | 变更 |
 |---|---|
 | 2026-12-11 | 初版：viewport 替代纹理坐标裁切；新增 `FIT`；补充标准图单元测试 |
+| 2026-12-11 | 旋转/镜像/填充/校准改为运行中更新 GL，不重启编码器和 RTSP/GB28181 会话；宽高比改由最终旋转角决定 |

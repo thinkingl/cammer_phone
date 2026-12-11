@@ -168,18 +168,18 @@ class MainActivity : ComponentActivity() {
                 val current = config.video.offsetFor(front)
                 val updated = config.copy(video = config.video.withOffsetFor(front, (current + 90) % 360))
                 persist(updated)
-                if (state.running || state.starting) StreamingService.start(context)
+                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onToggleMirror = {
                 val front = config.video.facing == CameraFacing.FRONT
                 val updated = config.copy(video = config.video.withMirrorFor(front, !config.video.mirrorFor(front)))
                 persist(updated)
-                if (state.running || state.starting) StreamingService.start(context)
+                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onCycleFillMode = {
                 val updated = config.copy(video = config.video.copy(fillMode = config.video.fillMode.next))
                 persist(updated)
-                if (state.running || state.starting) StreamingService.start(context)
+                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onResetOrientation = {
                 val front = config.video.facing == CameraFacing.FRONT
@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
                         .withMirrorFor(front, if (front) false else true),
                 )
                 persist(updated)
-                if (state.running || state.starting) StreamingService.start(context)
+                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onTakePhoto = ::takePhoto,
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },

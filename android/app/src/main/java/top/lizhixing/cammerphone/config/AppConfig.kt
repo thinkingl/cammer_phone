@@ -70,6 +70,18 @@ data class VideoConfig(
         if (front) copy(frontOffset = value) else copy(backOffset = value)
 
     val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
+
+    /**
+     * 只有编码参数变化才需要重建编码器/推流管线。
+     * 旋转、镜像、填充方式、校准 offset 都是纯画面几何，不能触发重连。
+     */
+    fun requiresEncoderRestart(next: VideoConfig): Boolean =
+        facing != next.facing ||
+            width != next.width ||
+            height != next.height ||
+            fps != next.fps ||
+            bitrateKbps != next.bitrateKbps ||
+            keyFrameIntervalSec != next.keyFrameIntervalSec
 }
 
 data class AudioConfig(

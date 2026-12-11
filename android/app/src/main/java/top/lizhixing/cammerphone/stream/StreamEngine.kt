@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
 import top.lizhixing.cammerphone.media.Camera2VideoSource
 import top.lizhixing.cammerphone.media.StreamHub
@@ -50,10 +51,12 @@ class StreamEngine(private val context: Context) {
 
     fun start(config: AppConfig) {
         if (running.get()) {
-            // 先完整停止，给 Camera2 释放相机的窗口，再延迟重启，避免校准/切摄像头时打开失败
+            // 先完整停止，给 Camera2 释放相机的窗口，再延迟重启，避免切摄像头时打开失败。
+            // 延迟期间如果又收到纯画面几何更新，startInternal 会读到最新的 currentConfig。
+            currentConfig = config
             stop()
             mainHandler.removeCallbacksAndMessages(null)
-            mainHandler.postDelayed({ startInternal(config) }, 800)
+            mainHandler.postDelayed({ startInternal(currentConfig) }, 800)
             return
         }
         startInternal(config)
@@ -89,7 +92,18 @@ class StreamEngine(private val context: Context) {
             hub = h,
             onLog = ::log,
             onError = ::onError,
-            onOrientationChanged = { restartForOrientation() },
+            onPreviewGeometryChanged = {
+                hub?.let { h ->
+                    _state.update {
+                        it.copy(
+                            previewAspect = h.previewAspect,
+                            previewWidth = h.previewWidth,
+                            previewHeight = h.previewHeight,
+                            rotationDeg = h.rotationDeg,
+                        )
+                    }
+                }
+            },
         )
         camera = cam
         cam.setPreviewSurface(previewSurface)
@@ -181,9 +195,20 @@ class StreamEngine(private val context: Context) {
         camera?.requestKeyFrame()
     }
 
-    private fun restartForOrientation() {
-        if (currentConfig.video.rotation >= 0) return
-        start(currentConfig)
+    /**
+     * 画面几何变化（旋转/镜像/填充/校准）：直接改运行中的 GL 变换，不重连推流。
+     * 只有编码参数真的变了才重建管线。
+     */
+    fun updateVideoTransform(video: VideoConfig) {
+        val old = currentConfig.video
+        currentConfig = currentConfig.copy(video = video)
+        if (!running.get()) return
+        if (old.requiresEncoderRestart(video)) {
+            // TODO: 编码参数变化后续改为 SDP/RTP 或 PS 带内更新，保持推流连接
+            start(currentConfig)
+        } else {
+            camera?.applyVideoConfig(video)
+        }
     }
 
     private fun startStats() {

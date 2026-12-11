@@ -24,10 +24,10 @@ class GlVideoRenderer(
     private val srcHeight: Int,
     private val dstWidth: Int,
     private val dstHeight: Int,
-    private val rotationDeg: Int,
-    private val mirror: Boolean,
-    private val fillMode: FillMode,
-    private val imageAspect: Float,
+    rotationDeg: Int,
+    mirror: Boolean,
+    fillMode: FillMode,
+    imageAspect: Float,
     private val onReady: (SurfaceTexture, Surface) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -53,7 +53,13 @@ class GlVideoRenderer(
     private var loggedPreview = false
     private var loggedEncoder = false
     private var loggedMatrix = false
-    private var texRotationAdjusted = false
+
+    // 只在 GL 线程读写。旋转手机时通过 updateTransform 原地更新，不重建编码器/推流。
+    private var desiredRotation = rotationDeg
+    private var mirrorEnabled = mirror
+    private var currentFillMode = fillMode
+    private var contentAspect = imageAspect
+    private var lastEffectiveRotation = -1
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -65,6 +71,24 @@ class GlVideoRenderer(
     fun setPreviewSurface(surface: Surface?) {
         synchronized(this) { previewSurface = surface }
         handler?.post { applyPreviewSurface() }
+    }
+
+    /**
+     * 只更新画面几何（旋转/镜像/填充方式/内容比例），编码器和推流连接保持不变。
+     * 旋转手机、改填充模式、改校准角度都走这里。
+     */
+    fun updateTransform(rotationDeg: Int, mirror: Boolean, fillMode: FillMode, imageAspect: Float) {
+        handler?.post {
+            desiredRotation = rotationDeg
+            mirrorEnabled = mirror
+            currentFillMode = fillMode
+            contentAspect = imageAspect
+            lastEffectiveRotation = -1 // 强制下一帧重建矩阵
+            Log.i(
+                TAG,
+                "transform update rotation=$rotationDeg mirror=$mirror fill=$fillMode aspect=$imageAspect",
+            )
+        }
     }
 
     private fun initGl() {
@@ -79,7 +103,6 @@ class GlVideoRenderer(
             st.setDefaultBufferSize(srcWidth, srcHeight)
             surfaceTexture = st
             renderer = OesRenderer()
-            buildRotationMatrix(rotationDeg)
             st.setOnFrameAvailableListener({
                 if (frameScheduled.compareAndSet(false, true)) {
                     handler?.post {
@@ -115,7 +138,7 @@ class GlVideoRenderer(
         // 顺时针 deg：OpenGL 正角度为逆时针，所以取负
         Matrix.rotateM(rotationMatrix, 0, -deg.toFloat(), 0f, 0f, 1f)
         Matrix.translateM(rotationMatrix, 0, -0.5f, -0.5f, 0f)
-        if (mirror) {
+        if (mirrorEnabled) {
             // 镜像必须作用在旋转后的屏幕坐标系，否则旋转 180° 时会变成上下翻转
             val flip = FloatArray(16)
             Matrix.setIdentityM(flip, 0)
@@ -151,22 +174,27 @@ class GlVideoRenderer(
             st.getTransformMatrix(texMatrix)
             if (!loggedMatrix) {
                 loggedMatrix = true
-                Log.i(TAG, "texMatrix=" + texMatrix.joinToString(",") + " rotation=$rotationDeg imageAspect=$imageAspect")
+                Log.i(TAG, "texMatrix=" + texMatrix.joinToString(",") + " rotation=$desiredRotation aspect=$contentAspect")
             }
-            if (!texRotationAdjusted) {
-                texRotationAdjusted = true
-                val texRotation = computeTextureRotation(texMatrix)
-                val effective = ((rotationDeg - texRotation) % 360 + 360) % 360
+            // 每帧重新解析 HAL transform：旋转手机后 display rotation 可能变化，
+            // 不能只在首帧算一次。
+            val texRotation = computeTextureRotation(texMatrix)
+            val effective = ((desiredRotation - texRotation) % 360 + 360) % 360
+            if (effective != lastEffectiveRotation) {
+                lastEffectiveRotation = effective
                 buildRotationMatrix(effective)
-                Log.i(TAG, "SurfaceTexture rotation=$texRotation effectiveRotation=$effective")
+                Log.i(
+                    TAG,
+                    "rotation desired=$desiredRotation tex=$texRotation effective=$effective mirror=$mirrorEnabled",
+                )
             }
             Matrix.multiplyMM(finalMatrix, 0, rotationMatrix, 0, texMatrix, 0)
 
             core.makeCurrent(enc)
-            val ev = VideoGeometry.viewport(imageAspect, dstWidth, dstHeight, fillMode)
+            val ev = VideoGeometry.viewport(contentAspect, dstWidth, dstHeight, currentFillMode)
             if (!loggedEncoder) {
                 loggedEncoder = true
-                Log.i(TAG, "encoder viewport=${ev.x},${ev.y} ${ev.width}x${ev.height} imageAspect=$imageAspect fill=$fillMode")
+                Log.i(TAG, "encoder viewport=${ev.x},${ev.y} ${ev.width}x${ev.height} imageAspect=$contentAspect fill=$currentFillMode")
             }
             r.drawViewport(textureId, finalMatrix, ev.x, ev.y, ev.width, ev.height)
             core.setPresentationTime(enc, st.timestamp)
@@ -179,9 +207,9 @@ class GlVideoRenderer(
                 if (pw > 0 && ph > 0) {
                     if (!loggedPreview) {
                         loggedPreview = true
-                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$imageAspect fill=$fillMode")
+                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$contentAspect fill=$currentFillMode")
                     }
-                    val pv = VideoGeometry.viewport(imageAspect, pw, ph, fillMode)
+                    val pv = VideoGeometry.viewport(contentAspect, pw, ph, currentFillMode)
                     r.drawViewport(textureId, finalMatrix, pv.x, pv.y, pv.width, pv.height)
                 }
                 core.swap(prev)

@@ -30,15 +30,18 @@ import kotlin.math.abs
 
 class Camera2VideoSource(
     private val context: Context,
-    private val config: VideoConfig,
+    config: VideoConfig,
     private val hub: StreamHub,
     private val onLog: (String) -> Unit,
     private val onError: (String) -> Unit,
-    private val onOrientationChanged: () -> Unit,
+    private val onPreviewGeometryChanged: () -> Unit,
 ) {
     private companion object {
         const val TAG = "Camera2Source"
     }
+
+    @Volatile
+    private var config: VideoConfig = config
 
     private val thread = HandlerThread("cammer-camera")
     private var handler: Handler? = null
@@ -60,7 +63,7 @@ class Camera2VideoSource(
     private var deviceRotation = 0
     @Volatile
     private var opened = false
-    private var orientationRestart = Runnable { }
+    private var orientationApply = Runnable { }
     private var dstWidth = 0
     private var dstHeight = 0
     private val running = AtomicBoolean(false)
@@ -75,8 +78,8 @@ class Camera2VideoSource(
             running.set(false)
             return
         }
-        orientationRestart = Runnable {
-            if (running.get()) onOrientationChanged()
+        orientationApply = Runnable {
+            if (running.get()) applyOrientation()
         }
         orientationListener = object : OrientationEventListener(context) {
                 override fun onOrientationChanged(orientation: Int) {
@@ -90,10 +93,10 @@ class Camera2VideoSource(
                     if (next != deviceRotation) {
                         deviceRotation = next
                         orientationLatch.countDown()
-                        if (opened) {
-                            // 旋转过程中会连续变化，稳定 600ms 后再重启管线
-                            handler?.removeCallbacks(orientationRestart)
-                            handler?.postDelayed(orientationRestart, 600)
+                        if (opened && config.rotation < 0) {
+                            // 只更新 GL 旋转/裁切，不重启编码器和推流
+                            handler?.removeCallbacks(orientationApply)
+                            handler?.postDelayed(orientationApply, 300)
                         }
                     }
                 }
@@ -143,33 +146,13 @@ class Camera2VideoSource(
                     return
                 }
             cameraSize = size
-            // 输出方向跟随设备重力方向；旋转角用于把内容转正。
-            // 注意：Camera2 的 SurfaceTexture transform 在部分 ROM 上已经包含 90° 旋转，
-            // 因此自动模式在这里额外抵消 -90°，避免预览被再转 90°。
-            outputPortrait = if (config.rotation >= 0) {
-                config.rotation % 180 != 0
-            } else {
-                deviceRotation == 0 || deviceRotation == 180
-            }
-            // 前摄标准公式 (sensor + device) 通常配合“水平镜像”使用；
-            // 关闭镜像时，等价于把方向取反，改用 (sensor - device)，否则横屏会倒。
-            val frontMirror = config.mirrorFor(wantFront)
-            val rawRotation = if (wantFront && frontMirror) {
-                (sensorOrientation + deviceRotation) % 360
-            } else {
-                (sensorOrientation - deviceRotation + 360) % 360
-            }
-            val offset = config.offsetFor(wantFront)
-            rotation = (rawRotation + offset) % 360
+            // 输出方向由最终旋转角决定：θ%180==90 时内容是竖版。
+            rotation = desiredRotation(wantFront)
+            outputPortrait = desiredPortrait(rotation)
             // 输出分辨率严格使用配置值，不跟随设备方向自动交换宽高。
             dstWidth = targetW
             dstHeight = targetH
-            val previewW = if (outputPortrait) size.height else size.width
-            val previewH = if (outputPortrait) size.width else size.height
-            hub.previewWidth = previewW
-            hub.previewHeight = previewH
-            hub.previewAspect = previewW.toFloat() / previewH
-            hub.rotationDeg = rotation
+            publishGeometry(size)
             onLog("相机 $id ${size.width}x${size.height} 旋转 $rotation° -> ${dstWidth}x${dstHeight}")
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {
@@ -202,6 +185,74 @@ class Camera2VideoSource(
         }
     }
 
+    /** 只改画面几何（旋转/镜像/填充），不重建编码器、不重连推流。 */
+    fun applyVideoConfig(video: VideoConfig) {
+        handler?.post {
+            config = video
+            applyOrientation()
+        }
+    }
+
+    /**
+     * 旋转手机 / 改校准角度 / 改填充方式后调用。
+     * 编码器、编码参数、RTSP/GB28181 连接全部保持不动，只更新 GL 变换和 viewport。
+     */
+    private fun applyOrientation() {
+        if (!running.get() || !opened) return
+        val size = cameraSize ?: return
+        val nextRotation = desiredRotation(frontCamera)
+        val portrait = desiredPortrait(nextRotation)
+        val changed = portrait != outputPortrait || nextRotation != rotation
+        outputPortrait = portrait
+        rotation = nextRotation
+        publishGeometry(size)
+        renderer?.updateTransform(
+            rotationDeg = nextRotation,
+            mirror = config.mirrorFor(frontCamera),
+            fillMode = config.fillMode,
+            imageAspect = contentAspect(size, portrait),
+        )
+        if (changed) {
+            onLog("画面方向 $nextRotation°，输出 ${dstWidth}x${dstHeight} 不变，推流不中断")
+        }
+    }
+
+    /**
+     * 内容是否竖版由最终旋转角决定。这样 90°/270° 校准偏移也能正确翻转宽高比，
+     * 而不是继续沿用设备本身的横竖方向。
+     */
+    private fun desiredPortrait(rotationDeg: Int): Boolean =
+        if (config.rotation >= 0) {
+            config.rotation % 180 != 0
+        } else {
+            rotationDeg % 180 == 90
+        }
+
+    private fun desiredRotation(wantFront: Boolean): Int {
+        // 前摄标准公式 (sensor + device) 通常配合“水平镜像”使用；
+        // 关闭镜像时，等价于把方向取反，改用 (sensor - device)，否则横屏会倒。
+        val frontMirror = config.mirrorFor(wantFront)
+        val raw = if (wantFront && frontMirror) {
+            (sensorOrientation + deviceRotation) % 360
+        } else {
+            (sensorOrientation - deviceRotation + 360) % 360
+        }
+        return (raw + config.offsetFor(wantFront)) % 360
+    }
+
+    private fun contentAspect(size: Size, portrait: Boolean): Float =
+        if (portrait) size.height.toFloat() / size.width else size.width.toFloat() / size.height
+
+    private fun publishGeometry(size: Size) {
+        val previewW = if (outputPortrait) size.height else size.width
+        val previewH = if (outputPortrait) size.width else size.height
+        hub.previewWidth = previewW
+        hub.previewHeight = previewH
+        hub.previewAspect = previewW.toFloat() / previewH
+        hub.rotationDeg = rotation
+        onPreviewGeometryChanged()
+    }
+
     private fun setupPipeline() {
         try {
             val enc = H264Encoder(
@@ -227,11 +278,7 @@ class Camera2VideoSource(
                 rotationDeg = rotation,
                 mirror = config.mirrorFor(frontCamera),
                 fillMode = config.fillMode,
-                imageAspect = if (outputPortrait) {
-                    cameraSize!!.height.toFloat() / cameraSize!!.width
-                } else {
-                    cameraSize!!.width.toFloat() / cameraSize!!.height
-                },
+                imageAspect = contentAspect(cameraSize!!, outputPortrait),
                 onReady = { _: SurfaceTexture, surface: Surface ->
                     handler?.post { createSession(surface) }
                 },
@@ -341,7 +388,7 @@ class Camera2VideoSource(
         opened = false
         orientationListener?.disable()
         orientationListener = null
-        handler?.removeCallbacks(orientationRestart)
+        handler?.removeCallbacks(orientationApply)
         handler?.removeCallbacksAndMessages(null)
         thread.quitSafely()
     }

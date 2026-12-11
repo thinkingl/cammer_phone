@@ -124,6 +124,11 @@ data class PushTarget(
     }
 }
 
+enum class GbTransport(val label: String) {
+    UDP("UDP"),
+    TCP("TCP"),
+}
+
 data class GbConfig(
     val platformIp: String = "172.16.240.76",
     val platformPort: Int = 33002,
@@ -133,6 +138,10 @@ data class GbConfig(
     val channelId: String = "32000000001320000203",
     val alarmChannelId: String = "32000000001340001381",
     val password: String = "Camapp2026",
+    /** Digest 认证用户名；留空时使用设备 SIP ID */
+    val username: String = "",
+    /** SIP 信令传输协议 */
+    val transport: GbTransport = GbTransport.UDP,
     val deviceName: String = "camapp-test2",
     val manufacturer: String = "CammerPhone",
     val model: String = "CammerPhone",
@@ -306,6 +315,8 @@ object ConfigCodec {
         put("channelId", gb.channelId)
         put("alarmChannelId", gb.alarmChannelId)
         put("password", gb.password)
+        put("username", gb.username)
+        put("transport", gb.transport.name)
         put("deviceName", gb.deviceName)
         put("manufacturer", gb.manufacturer)
         put("model", gb.model)
@@ -326,6 +337,9 @@ object ConfigCodec {
             channelId = o.optString("channelId", d.channelId),
             alarmChannelId = o.optString("alarmChannelId", d.alarmChannelId),
             password = o.optString("password", d.password),
+            username = o.optString("username", d.username),
+            transport = runCatching { GbTransport.valueOf(o.optString("transport", d.transport.name)) }
+                .getOrDefault(d.transport),
             deviceName = o.optString("deviceName", d.deviceName),
             manufacturer = o.optString("manufacturer", d.manufacturer),
             model = o.optString("model", d.model),

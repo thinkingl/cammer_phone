@@ -7,12 +7,15 @@ import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,9 +59,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -67,6 +74,7 @@ import top.lizhixing.cammerphone.config.AppConfig
 import top.lizhixing.cammerphone.config.CameraFacing
 import top.lizhixing.cammerphone.config.FillMode
 import top.lizhixing.cammerphone.config.GbConfig
+import top.lizhixing.cammerphone.config.GbTransport
 import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.media.VideoGeometry
@@ -95,6 +103,7 @@ fun MainScreen(
     state: StreamState,
     localIp: String,
     onConfigChange: (AppConfig) -> Unit,
+    onTargetsChanged: (AppConfig) -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSwitchCamera: () -> Unit,
@@ -159,7 +168,7 @@ fun MainScreen(
                     onTakePhoto = onTakePhoto,
                     onPreviewView = onPreviewView,
                 )
-                1 -> TargetsTab(config, state, onConfigChange)
+                1 -> TargetsTab(config, state, onTargetsChanged)
                 2 -> ParamsTab(config, state, onConfigChange)
                 else -> LogsTab(state)
             }
@@ -452,131 +461,59 @@ private fun CameraPreview(
 private fun TargetsTab(
     config: AppConfig,
     state: StreamState,
-    onConfigChange: (AppConfig) -> Unit,
+    onTargetsChanged: (AppConfig) -> Unit,
 ) {
     var page by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<PushTarget?>(null) }
+
     LaunchedEffect(config.targets.size) {
         page = page.coerceIn(0, (config.targets.size - 1).coerceAtLeast(0))
     }
     val target = config.targets.getOrNull(page)
-    val status = state.targets.firstOrNull { it.id == target?.id }
+    LaunchedEffect(target?.id) { draft = null }
+
+    val statuses = state.targets.associateBy { it.id }
     val running = state.running || state.starting
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (config.targets.isNotEmpty()) {
+            TargetChipRow(
+                targets = config.targets,
+                selected = page,
+                statuses = statuses,
+                onSelect = {
+                    page = it
+                    draft = null
+                },
+                onAdd = { showAdd = true },
+            )
+        }
         if (target == null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(0.5.dp, WebBorder),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("还没有推流目标", style = MaterialTheme.typography.titleSmall, color = WebTextPrimary)
-                    Text(
-                        "添加目标时先选择协议，再填写对应参数。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WebTextSecondary,
-                    )
-                    Button(onClick = { showAdd = true }, shape = RoundedCornerShape(8.dp)) {
-                        Text("+ 添加目标")
-                    }
-                }
-            }
+            EmptyTargetCard(onAdd = { showAdd = true })
         } else {
-            Card(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(0.5.dp, WebBorder),
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = target.enabled,
-                            onCheckedChange = { onConfigChange(config.replaceTarget(page, target.copy(enabled = it))) },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedTextField(
-                            value = target.name,
-                            onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(name = it))) },
-                            label = { Text("名称") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            target.protocol.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = WebPrimary,
-                            modifier = Modifier
-                                .background(WebBlueBg, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (running) "运行中修改需重启推流" else "已保存",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WebTextSecondary,
-                        )
-                    }
-
-                    when (target.protocol) {
-                        TargetProtocol.RTSP_PUSH -> OutlinedTextField(
-                            value = target.url,
-                            onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(url = it))) },
-                            label = { Text("RTSP 推流地址") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        TargetProtocol.GB28181 -> GbTargetFields(target.gb) { gb ->
-                            onConfigChange(config.replaceTarget(page, target.copy(gb = gb)))
+            Box(Modifier.weight(1f)) {
+                TargetCard(
+                    target = target,
+                    draft = draft,
+                    status = statuses[target.id],
+                    running = running,
+                    onDraftChange = { draft = it },
+                    onEdit = { draft = target },
+                    onCancel = { draft = null },
+                    onSave = {
+                        draft?.let { d ->
+                            onTargetsChanged(config.replaceTarget(page, d))
+                            draft = null
                         }
-                    }
-
-                    if (status != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "${status.state.label} · ${status.detail}" +
-                                    if (status.bitrateKbps > 0) " · ${status.bitrateKbps}kbps" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    TextButton(onClick = {
-                        val list = config.targets.toMutableList().also { it.removeAt(page) }
-                        onConfigChange(config.copy(targets = list))
-                    }) { Text("删除此目标") }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) {
-                    Text("上一个")
-                }
-                Text(
-                    "${page + 1} / ${config.targets.size} · ${target.protocol.label}",
-                    style = MaterialTheme.typography.bodySmall,
+                    },
+                    onDelete = {
+                        draft = null
+                        onTargetsChanged(
+                            config.copy(targets = config.targets.filterIndexed { i, _ -> i != page })
+                        )
+                    },
                 )
-                OutlinedButton(
-                    onClick = { page = (page + 1).coerceAtMost(config.targets.size - 1) },
-                    enabled = page < config.targets.size - 1,
-                ) {
-                    Text("下一个")
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { showAdd = true }) { Text("+ 添加") }
             }
         }
     }
@@ -587,8 +524,9 @@ private fun TargetsTab(
             onDismiss = { showAdd = false },
             onAdd = { t ->
                 val list = config.targets + t
-                onConfigChange(config.copy(targets = list))
+                onTargetsChanged(config.copy(targets = list))
                 page = list.lastIndex
+                draft = null
                 showAdd = false
             },
         )
@@ -596,16 +534,384 @@ private fun TargetsTab(
 }
 
 @Composable
-private fun GbTargetFields(gb: GbConfig, onChange: (GbConfig) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun TargetChipRow(
+    targets: List<PushTarget>,
+    selected: Int,
+    statuses: Map<String, TargetStatus>,
+    onSelect: (Int) -> Unit,
+    onAdd: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        targets.forEachIndexed { i, t ->
+            val on = i == selected
+            val st = statuses[t.id]?.state
+            Surface(
+                onClick = { onSelect(i) },
+                shape = RoundedCornerShape(50),
+                color = if (on) WebPrimary else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (on) WebPrimary else WebBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(7.dp).background(
+                            when {
+                                st != null -> targetColor(st)
+                                on -> Color.White
+                                else -> WebTextSecondary
+                            },
+                            CircleShape,
+                        )
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        t.name.ifBlank { "未命名" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (on) Color.White else WebTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 130.dp),
+                    )
+                }
+            }
+        }
+        TextButton(onClick = onAdd, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Text("+ 添加", color = WebPrimary)
+        }
+    }
+}
+
+@Composable
+private fun EmptyTargetCard(onAdd: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, WebBorder),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("还没有推流目标", style = MaterialTheme.typography.titleMedium, color = WebTextPrimary)
+            Text(
+                "添加目标时先选择协议，再填写对应参数。",
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+            )
+            Button(onClick = onAdd, shape = RoundedCornerShape(8.dp)) {
+                Text("+ 添加目标")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TargetCard(
+    target: PushTarget,
+    draft: PushTarget?,
+    status: TargetStatus?,
+    running: Boolean,
+    onDraftChange: (PushTarget) -> Unit,
+    onEdit: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val view = draft ?: target
+    val editing = draft != null
+    Card(
+        modifier = Modifier.fillMaxSize(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, WebBorder),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TargetHeader(
+                    target = view,
+                    editing = editing,
+                    status = status,
+                    onDraftChange = onDraftChange,
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+                if (view.protocol == TargetProtocol.GB28181) {
+                    if (editing) {
+                        GbEditForm(view.gb) { onDraftChange(view.copy(gb = it)) }
+                    } else {
+                        GbReadOnly(view.gb)
+                    }
+                } else {
+                    if (editing) {
+                        RtspEditForm(view) { onDraftChange(view.copy(url = it)) }
+                    } else {
+                        RtspReadOnly(view)
+                    }
+                }
+                if (status != null) {
+                    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+                    TargetStatusSection(status)
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                if (running && editing) {
+                    Text(
+                        "保存后该目标会重新连接，其他目标不受影响",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (editing) {
+                        Button(
+                            onClick = onSave,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) { Text("保存") }
+                        OutlinedButton(
+                            onClick = onCancel,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) { Text("取消") }
+                    } else {
+                        Button(
+                            onClick = onEdit,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) { Text("修改") }
+                        TextButton(onClick = onDelete) {
+                            Text("删除", color = WebError)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TargetHeader(
+    target: PushTarget,
+    editing: Boolean,
+    status: TargetStatus?,
+    onDraftChange: (PushTarget) -> Unit,
+) {
+    if (editing) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = target.name,
+                    onValueChange = { onDraftChange(target.copy(name = it)) },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Switch(
+                        checked = target.enabled,
+                        onCheckedChange = { onDraftChange(target.copy(enabled = it)) },
+                    )
+                    Text(
+                        if (target.enabled) "启用" else "停用",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WebTextSecondary,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ProtocolBadge(target.protocol)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "协议不可直接切换，如需更换请删除后重新添加",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebTextSecondary,
+                )
+            }
+        }
+    } else {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    target.name.ifBlank { "未命名" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = WebTextPrimary,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ProtocolBadge(target.protocol)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (target.enabled) "已启用" else "已停用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (target.enabled) WebSuccess else WebTextSecondary,
+                    )
+                }
+            }
+            if (status != null) TargetStatePill(status)
+        }
+    }
+}
+
+@Composable
+private fun ProtocolBadge(protocol: TargetProtocol) {
+    Text(
+        protocol.label,
+        style = MaterialTheme.typography.labelSmall,
+        color = WebPrimary,
+        modifier = Modifier
+            .background(WebBlueBg, RoundedCornerShape(4.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun TargetStatePill(status: TargetStatus) {
+    val (bg, fg) = when (status.state) {
+        TargetState.STREAMING -> WebSuccessBg to WebSuccess
+        TargetState.ERROR -> WebErrorBg to WebError
+        TargetState.CONNECTING, TargetState.RETRYING, TargetState.IDLE -> WebWarningBg to WebWarning
+        TargetState.STOPPED -> WebDisabledBg to WebTextSecondary
+    }
+    Text(
+        status.state.label,
+        style = MaterialTheme.typography.labelMedium,
+        color = fg,
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(20.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall,
+            color = WebPrimary,
+            modifier = Modifier.padding(bottom = 2.dp),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun InfoRow(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    copy: Boolean = false,
+) {
+    val clipboard = LocalClipboardManager.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.width(88.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = WebTextSecondary,
+        )
+        Text(
+            value,
+            modifier = Modifier.weight(1f),
+            style = if (mono) {
+                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
+            color = WebTextPrimary,
+        )
+        if (copy) {
+            TextButton(
+                onClick = { clipboard.setText(AnnotatedString(value)) },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            ) {
+                Text("复制", fontSize = 11.sp, color = WebPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GbReadOnly(gb: GbConfig) {
+    Section("平台连接") {
+        InfoRow("地址", "${gb.platformIp}:${gb.platformPort}", mono = true)
+        InfoRow("SIP 传输", gb.transport.label)
+        InfoRow("用户名", gb.username.ifBlank { gb.deviceId }, mono = gb.username.isNotBlank())
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("SIP 设备") {
+        InfoRow("SIP 域", gb.sipDomain, mono = true)
+        InfoRow("设备名称", gb.deviceName)
+        InfoRow("设备 ID", gb.deviceId, mono = true, copy = true)
+        InfoRow("通道 ID", gb.channelId, mono = true, copy = true)
+        InfoRow("报警 ID", gb.alarmChannelId, mono = true, copy = true)
+        InfoRow("密码", "••••••••")
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("高级") {
+        InfoRow("平台 ID", gb.platformId, mono = true, copy = true)
+        InfoRow("心跳", "${gb.heartbeatSec}s")
+        InfoRow("RTP MTU", "${gb.rtpMtu}B")
+    }
+}
+
+@Composable
+private fun RtspReadOnly(target: PushTarget) {
+    Section("连接") {
+        InfoRow("地址", target.url, mono = true, copy = true)
+    }
+    Text(
+        "RTSP 推流目标。修改保存后只重连当前目标。",
+        style = MaterialTheme.typography.bodySmall,
+        color = WebTextSecondary,
+    )
+}
+
+@Composable
+private fun GbEditForm(gb: GbConfig, onChange: (GbConfig) -> Unit) {
+    Section("平台连接") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("平台 IP", gb.platformIp, Modifier.weight(1.6f), true) {
+            GbField("平台 IP", gb.platformIp, Modifier.weight(1.8f), true) {
                 onChange(gb.copy(platformIp = it))
             }
             GbField("端口", gb.platformPort.toString(), Modifier.weight(1f), true, number = true) {
                 it.toIntOrNull()?.let { p -> onChange(gb.copy(platformPort = p)) }
             }
         }
+        ChoiceDropdown(
+            "SIP 传输",
+            gb.transport.label,
+            GbTransport.entries.map { it.label },
+            Modifier.fillMaxWidth(),
+        ) { text ->
+            onChange(gb.copy(transport = GbTransport.entries.first { it.label == text }))
+        }
+        GbField(
+            "用户名（留空使用设备 ID）",
+            gb.username,
+            Modifier.fillMaxWidth(),
+            true,
+            mono = true,
+        ) { onChange(gb.copy(username = it)) }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("SIP 设备") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GbField("SIP 域", gb.sipDomain, Modifier.weight(1f), true, number = true) {
                 onChange(gb.copy(sipDomain = it))
@@ -614,27 +920,69 @@ private fun GbTargetFields(gb: GbConfig, onChange: (GbConfig) -> Unit) {
                 onChange(gb.copy(deviceName = it))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("设备 SIP ID", gb.deviceId, Modifier.weight(1f), true, number = true) {
-                onChange(gb.copy(deviceId = it))
-            }
-            GbField("通道 SIP ID", gb.channelId, Modifier.weight(1f), true, number = true) {
-                onChange(gb.copy(channelId = it))
-            }
+        GbField("设备 SIP ID", gb.deviceId, Modifier.fillMaxWidth(), true, number = true, mono = true) {
+            onChange(gb.copy(deviceId = it))
+        }
+        GbField("通道 SIP ID", gb.channelId, Modifier.fillMaxWidth(), true, number = true, mono = true) {
+            onChange(gb.copy(channelId = it))
+        }
+        GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.fillMaxWidth(), true, number = true, mono = true) {
+            onChange(gb.copy(alarmChannelId = it))
+        }
+        GbField("密码", gb.password, Modifier.fillMaxWidth(), true, password = true) {
+            onChange(gb.copy(password = it))
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("高级") {
+        GbField("平台 ID", gb.platformId, Modifier.fillMaxWidth(), true, number = true, mono = true) {
+            onChange(gb.copy(platformId = it))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.weight(1f), true, number = true) {
-                onChange(gb.copy(alarmChannelId = it))
+            GbField("心跳 (s)", gb.heartbeatSec.toString(), Modifier.weight(1f), true, number = true) {
+                it.toIntOrNull()?.let { s -> onChange(gb.copy(heartbeatSec = s)) }
             }
-            GbField("密码", gb.password, Modifier.weight(1f), true, password = true) {
-                onChange(gb.copy(password = it))
+            GbField("RTP MTU", gb.rtpMtu.toString(), Modifier.weight(1f), true, number = true) {
+                it.toIntOrNull()?.let { m -> onChange(gb.copy(rtpMtu = m)) }
             }
         }
-        Text(
-            "平台 ID ${gb.platformId} · 心跳 ${gb.heartbeatSec}s · RTP ${gb.rtpMtu}B",
-            style = MaterialTheme.typography.bodySmall,
-            color = WebTextSecondary,
+    }
+}
+
+@Composable
+private fun RtspEditForm(target: PushTarget, onUrlChange: (String) -> Unit) {
+    Section("连接") {
+        OutlinedTextField(
+            value = target.url,
+            onValueChange = onUrlChange,
+            label = { Text("RTSP 推流地址") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun TargetStatusSection(status: TargetStatus) {
+    Section("运行状态") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "${status.state.label} · ${status.detail}",
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+            )
+        }
+        if (status.bitrateKbps > 0) {
+            Text(
+                "${status.bitrateKbps} kbps",
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+            )
+        }
     }
 }
 
@@ -650,12 +998,17 @@ private fun AddTargetDialog(
     var url by remember { mutableStateOf(PushTarget.DEFAULT_URL) }
     var gbIp by remember { mutableStateOf(defaults.platformIp) }
     var gbPort by remember { mutableStateOf(defaults.platformPort.toString()) }
+    var gbTransport by remember { mutableStateOf(defaults.transport) }
+    var username by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("添加推流目标") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ChoiceDropdown(
                     "协议",
                     protocol.label,
@@ -677,17 +1030,33 @@ private fun AddTargetDialog(
                         onValueChange = { url = it },
                         label = { Text("RTSP 推流地址") },
                         singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
                     )
 
                     TargetProtocol.GB28181 -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GbField("平台 IP", gbIp, Modifier.weight(1.6f), true) { gbIp = it }
+                            GbField("平台 IP", gbIp, Modifier.weight(1.8f), true) { gbIp = it }
                             GbField("端口", gbPort, Modifier.weight(1f), true, number = true) { gbPort = it }
                         }
+                        ChoiceDropdown(
+                            "SIP 传输",
+                            gbTransport.label,
+                            GbTransport.entries.map { it.label },
+                            Modifier.fillMaxWidth(),
+                        ) { text ->
+                            gbTransport = GbTransport.entries.first { it.label == text }
+                        }
+                        GbField(
+                            "用户名（留空使用设备 ID）",
+                            username,
+                            Modifier.fillMaxWidth(),
+                            true,
+                            mono = true,
+                        ) { username = it }
                         Text(
-                            "创建后可在目标卡片里继续填写 SIP ID、密码等参数。",
+                            "创建后可在目标卡片里继续修改 SIP ID、密码等参数。",
                             style = MaterialTheme.typography.bodySmall,
                             color = WebTextSecondary,
                         )
@@ -711,6 +1080,8 @@ private fun AddTargetDialog(
                         gb = GbConfig(
                             platformIp = gbIp,
                             platformPort = gbPort.toIntOrNull() ?: defaults.platformPort,
+                            transport = gbTransport,
+                            username = username,
                         ),
                     )
                 }
@@ -892,6 +1263,7 @@ private fun GbField(
     enabled: Boolean,
     number: Boolean = false,
     password: Boolean = false,
+    mono: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
@@ -900,6 +1272,11 @@ private fun GbField(
         label = { Text(label) },
         singleLine = true,
         enabled = enabled,
+        textStyle = if (mono) {
+            MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+        } else {
+            MaterialTheme.typography.bodyMedium
+        },
         keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
         visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         modifier = modifier,

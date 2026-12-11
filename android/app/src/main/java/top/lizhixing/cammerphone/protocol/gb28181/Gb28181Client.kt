@@ -2,6 +2,7 @@ package top.lizhixing.cammerphone.protocol.gb28181
 
 import android.util.Log
 import top.lizhixing.cammerphone.config.GbConfig
+import top.lizhixing.cammerphone.config.GbTransport
 import top.lizhixing.cammerphone.media.AudioCodecConfig
 import top.lizhixing.cammerphone.media.EncodedFrame
 import top.lizhixing.cammerphone.media.FrameSink
@@ -11,10 +12,7 @@ import top.lizhixing.cammerphone.media.TrackType
 import top.lizhixing.cammerphone.media.VideoCodecConfig
 import top.lizhixing.cammerphone.stream.TargetState
 import top.lizhixing.cammerphone.stream.TargetStatus
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -40,16 +38,18 @@ class Gb28181Client(
         const val TAG = "Gb28181"
     }
 
+    private val sipUser: String get() = config.username.ifBlank { config.deviceId }
+
     private val running = AtomicBoolean(false)
-    private var socket: DatagramSocket? = null
+    private var transport: SipTransport? = null
     private var localIp: String = "0.0.0.0"
     private var localPort: Int = 0
-    private var receiver: Thread? = null
     private var lifecycle: Thread? = null
     private var media: GbMediaSession? = null
     private val responses = LinkedBlockingQueue<SipMessage>()
     private var cseq = Random.nextInt(1, 10000)
     private var registered = false
+    private var registeredCallId: String? = null
     private var lastRegisterAt = 0L
     private var lastKeepaliveAt = 0L
     private var sn = 1
@@ -63,43 +63,81 @@ class Gb28181Client(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        try {
-            localIp = findLocalIp()
-            val s = DatagramSocket(null)
-            s.reuseAddress = true
-            runCatching { s.bind(InetSocketAddress(5060)) }
-                .onFailure {
-                    runCatching { s.bind(InetSocketAddress(0)) }
+        val thread = Thread({
+            try {
+                localIp = findLocalIp()
+                val t = createTransport()
+                transport = t
+                localPort = t.localPort
+                if (!running.get()) {
+                    t.close()
+                    return@Thread
                 }
-            socket = s
-            localPort = s.localPort
-            onLog("GB28181 启动：$localIp:$localPort → ${config.platformIp}:${config.platformPort}")
-            receiver = Thread({ receiveLoop(s) }, "gb28181-sip-rx").apply { isDaemon = true; start() }
-            lifecycle = Thread({ lifecycleLoop(s) }, "gb28181-life").apply { isDaemon = true; start() }
-            report(TargetState.CONNECTING, "注册中")
-        } catch (t: Throwable) {
-            Log.e(TAG, "start failed", t)
-            report(TargetState.ERROR, t.message ?: "启动失败")
-            running.set(false)
+                onLog("GB28181 启动：$localIp:$localPort/${t.scheme} → ${config.platformIp}:${config.platformPort}")
+                t.start(::onIncoming)
+                report(TargetState.CONNECTING, "注册中")
+                lifecycleLoop(t)
+            } catch (t: Throwable) {
+                Log.e(TAG, "start failed", t)
+                report(TargetState.ERROR, t.message ?: "启动失败")
+                running.set(false)
+            }
+        }, "gb28181-life").apply { isDaemon = true; start() }
+        lifecycle = thread
+    }
+
+    private fun createTransport(): SipTransport = when (config.transport) {
+        GbTransport.UDP -> UdpSipTransport(config.platformIp, config.platformPort)
+        GbTransport.TCP -> TcpSipTransport(config.platformIp, config.platformPort)
+    }
+
+    private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
+        if (msg.status > 0) {
+            responses.offer(msg)
+        } else {
+            val t = transport ?: return
+            handleRequest(t, msg, addr, port)
         }
     }
 
     fun stop() {
+        if (!running.get()) return
+        // 先注销，避免平台仍保留旧绑定，新的目标实例注册时被 403
+        val t = transport
+        if (t != null && registered) {
+            runCatching { unregister(t) }
+        }
         if (!running.getAndSet(false)) return
+        registered = false
         media?.stop()
         media = null
-        runCatching { socket?.close() }
-        socket = null
-        receiver = null
+        runCatching { t?.close() }
+        transport = null
         lifecycle = null
         report(TargetState.STOPPED, "已停止")
     }
 
-    private fun lifecycleLoop(s: DatagramSocket) {
+    private fun lifecycleLoop(initial: SipTransport) {
+        var t = initial
         while (running.get()) {
             try {
+                if (!t.isAlive()) {
+                    runCatching { t.close() }
+                    val next = runCatching { createTransport() }.getOrNull()
+                    if (next == null) {
+                        report(TargetState.RETRYING, "连接失败，5s 后重试")
+                        Thread.sleep(5000)
+                        continue
+                    }
+                    t = next
+                    transport = next
+                    localPort = next.localPort
+                    registered = false
+                    onLog("GB28181 重连：$localIp:$localPort/${next.scheme}")
+                    next.start(::onIncoming)
+                }
                 if (!registered) {
-                    if (register(s)) {
+                    if (register(t)) {
                         registered = true
                         lastRegisterAt = System.currentTimeMillis()
                         lastKeepaliveAt = System.currentTimeMillis()
@@ -112,7 +150,7 @@ class Gb28181Client(
                     val now = System.currentTimeMillis()
                     if (now - lastKeepaliveAt >= config.heartbeatSec * 1000L) {
                         lastKeepaliveAt = now
-                        sendKeepalive(s)
+                        sendKeepalive(t)
                     }
                     if (now - lastRegisterAt >= 3000_000L) {
                         registered = false
@@ -129,14 +167,14 @@ class Gb28181Client(
         }
     }
 
-    private fun register(s: DatagramSocket): Boolean {
+    private fun register(t: SipTransport): Boolean {
         val callId = "${Random.nextInt()}@$localIp"
         fun attempt(auth: String?): SipMessage? {
             cseq++
             val req = buildRequest(
                 method = "REGISTER",
                 requestUri = "sip:${config.platformId}@${config.sipDomain}",
-                toUser = config.deviceId,
+                toUser = sipUser,
                 callId = callId,
                 cseq = cseq,
                 body = "",
@@ -144,7 +182,7 @@ class Gb28181Client(
                 auth = auth,
             )
             req.setHeader("Expires", "3600")
-            send(s, req)
+            send(t, req)
             return awaitResponse(callId, 5000)
         }
         val first = attempt(null) ?: return false
@@ -154,7 +192,7 @@ class Gb28181Client(
             val nc = "00000001"
             val cnonce = SipMessage.randomHex(16)
             val auth = DigestAuth.buildAuthorization(
-                username = config.deviceId,
+                username = config.username.ifBlank { config.deviceId },
                 password = config.password,
                 method = "REGISTER",
                 uri = "sip:${config.platformId}@${config.sipDomain}",
@@ -164,10 +202,50 @@ class Gb28181Client(
             )
             val second = attempt(auth) ?: return false
             onLog("GB28181 REGISTER ${second.status}")
+            if (second.status in 200..299) registeredCallId = callId
             return second.status in 200..299
         }
         onLog("GB28181 REGISTER ${first.status}")
+        if (first.status in 200..299) registeredCallId = callId
         return first.status in 200..299
+    }
+
+    private fun unregister(t: SipTransport) {
+        val callId = registeredCallId ?: "${Random.nextInt()}@$localIp"
+        fun attempt(auth: String?): SipMessage? {
+            cseq++
+            val req = buildRequest(
+                method = "REGISTER",
+                requestUri = "sip:${config.platformId}@${config.sipDomain}",
+                toUser = sipUser,
+                callId = callId,
+                cseq = cseq,
+                body = "",
+                contentType = null,
+                auth = auth,
+            )
+            req.setHeader("Expires", "0")
+            send(t, req)
+            return awaitResponse(callId, 2000)
+        }
+        val first = attempt(null) ?: return
+        var status = first.status
+        if (status == 401 || status == 407) {
+            val challengeHeader = first.header("WWW-Authenticate")
+                ?: first.header("Proxy-Authenticate") ?: return
+            val challenge = DigestAuth.parseChallenge(challengeHeader)
+            val auth = DigestAuth.buildAuthorization(
+                username = config.username.ifBlank { config.deviceId },
+                password = config.password,
+                method = "REGISTER",
+                uri = "sip:${config.platformId}@${config.sipDomain}",
+                challenge = challenge,
+                nc = "00000001",
+                cnonce = SipMessage.randomHex(16),
+            )
+            status = attempt(auth)?.status ?: status
+        }
+        onLog("GB28181 注销 $status")
     }
 
     private fun awaitResponse(callId: String, timeoutMs: Long): SipMessage? {
@@ -182,7 +260,7 @@ class Gb28181Client(
         return null
     }
 
-    private fun sendKeepalive(s: DatagramSocket) {
+    private fun sendKeepalive(t: SipTransport) {
         cseq++
         sn++
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
@@ -198,7 +276,7 @@ class Gb28181Client(
             "Application/MANSCDP+xml",
             null,
         )
-        send(s, req)
+        send(t, req)
     }
 
     private fun buildRequest(
@@ -214,12 +292,13 @@ class Gb28181Client(
         val req = SipMessage()
         req.method = method
         req.requestUri = requestUri
-        req.setHeader("Via", "SIP/2.0/UDP $localIp:$localPort;rport;branch=z9hG4bK${SipMessage.randomHex(12)}")
-        req.setHeader("From", "<sip:${config.deviceId}@${config.sipDomain}>;tag=${SipMessage.randomHex(8)}")
+        val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
+        req.setHeader("Via", "SIP/2.0/${config.transport.name} $localIp:$localPort;rport;branch=z9hG4bK${SipMessage.randomHex(12)}")
+        req.setHeader("From", "<sip:$sipUser@${config.sipDomain}>;tag=${SipMessage.randomHex(8)}")
         req.setHeader("To", "<sip:$toUser@${config.sipDomain}>")
         req.setHeader("Call-ID", callId)
         req.setHeader("CSeq", "$cseq $method")
-        req.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort>")
+        req.setHeader("Contact", "<sip:$sipUser@$localIp:$localPort$contactSuffix>")
         req.setHeader("Max-Forwards", "70")
         req.setHeader("User-Agent", "CammerPhone/0.1")
         if (contentType != null) req.setHeader("Content-Type", contentType)
@@ -228,71 +307,59 @@ class Gb28181Client(
         return req
     }
 
-    private fun receiveLoop(s: DatagramSocket) {
-        val buf = ByteArray(65535)
-        while (running.get()) {
-            try {
-                val packet = DatagramPacket(buf, buf.size)
-                s.receive(packet)
-                val msg = SipMessage.parse(packet.data.copyOf(packet.length)) ?: continue
-                if (msg.status > 0) {
-                    responses.offer(msg)
-                } else {
-                    handleRequest(s, msg, packet.address, packet.port)
-                }
-            } catch (_: Throwable) {
-                if (!running.get()) break
-            }
-        }
-    }
 
-    private fun handleRequest(s: DatagramSocket, msg: SipMessage, addr: InetAddress, port: Int) {
+    private fun handleRequest(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
+        if ((msg.method == "INVITE" || msg.method == "BYE") && !isPlatformSource(addr)) {
+            onLog("GB28181 忽略非平台 ${msg.method} ${addr.hostAddress}")
+            sendResponse(t, msg, 403, "", null)
+            return
+        }
         when (msg.method) {
             "MESSAGE" -> {
-                sendResponse(s, msg, 200, "", null)
+                sendResponse(t, msg, 200, "", null)
                 val cmd = Regex("<CmdType>(.*?)</CmdType>").find(msg.body)?.groupValues?.getOrNull(1) ?: return
                 val querySn = Regex("<SN>(.*?)</SN>").find(msg.body)?.groupValues?.getOrNull(1) ?: "$sn"
                 when (cmd) {
-                    "Catalog" -> sendCatalog(s, querySn)
-                    "DeviceInfo" -> sendDeviceInfo(s, querySn)
-                    "DeviceStatus" -> sendDeviceStatus(s, querySn)
-                    "ConfigDownload" -> sendBasicParam(s, querySn)
-                    "DeviceControl" -> sendControlAck(s, querySn)
+                    "Catalog" -> sendCatalog(t, querySn)
+                    "DeviceInfo" -> sendDeviceInfo(t, querySn)
+                    "DeviceStatus" -> sendDeviceStatus(t, querySn)
+                    "ConfigDownload" -> sendBasicParam(t, querySn)
+                    "DeviceControl" -> sendControlAck(t, querySn)
                     else -> onLog("GB28181 忽略 MESSAGE: $cmd")
                 }
             }
-            "INVITE" -> handleInvite(s, msg, addr, port)
+            "INVITE" -> handleInvite(t, msg, addr, port)
             "ACK" -> Unit
             "BYE" -> {
-                sendResponse(s, msg, 200, "", null)
+                sendResponse(t, msg, 200, "", null)
                 media?.stop()
                 media = null
                 report(TargetState.STREAMING, "在线，平台停止点播")
             }
-            "OPTIONS" -> sendResponse(s, msg, 200, "", null)
+            "OPTIONS" -> sendResponse(t, msg, 200, "", null)
             "SUBSCRIBE" -> {
                 val r = msg.response(200)
                 r.setHeader("Expires", "3600")
-                send(s, r)
+                send(t, r)
             }
-            "CANCEL" -> sendResponse(s, msg, 200, "", null)
-            else -> sendResponse(s, msg, 200, "", null)
+            "CANCEL" -> sendResponse(t, msg, 200, "", null)
+            else -> sendResponse(t, msg, 200, "", null)
         }
     }
 
-    private fun handleInvite(s: DatagramSocket, msg: SipMessage, addr: InetAddress, port: Int) {
+    private fun handleInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
         val sdp = msg.body
         val mediaIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(sdp)?.groupValues?.getOrNull(1)?.trim()
             ?: addr.hostAddress
         val mLine = Regex("m=video\\s+(\\d+)\\s+([^\\s]+)").find(sdp) ?: run {
-            sendResponse(s, msg, 488, "", null)
+            sendResponse(t, msg, 488, "", null)
             return
         }
         val mediaPort = mLine.groupValues[1].toIntOrNull() ?: 0
         val proto = mLine.groupValues[2]
         if (proto.contains("TCP", true)) {
             onLog("GB28181 平台要求 TCP 媒体，暂不支持")
-            sendResponse(s, msg, 488, "", null)
+            sendResponse(t, msg, 488, "", null)
             return
         }
         val ssrc = Regex("y=(\\d+)").find(sdp)?.groupValues?.getOrNull(1)?.toLongOrNull()?.toInt()
@@ -308,10 +375,17 @@ class Gb28181Client(
         )
         media = session
         val answerSdp = buildSdp(session.localPort, ssrc)
-        sendResponse(s, msg, 200, answerSdp, "application/sdp")
+        sendResponse(t, msg, 200, answerSdp, "application/sdp")
         session.start()
         report(TargetState.STREAMING, "平台点播 ${mediaIp}:$mediaPort")
         onLog("GB28181 点播：$mediaIp:$mediaPort ssrc=$ssrc")
+    }
+
+    private fun isPlatformSource(addr: InetAddress): Boolean {
+        val host = addr.hostAddress ?: return false
+        if (host == config.platformIp) return true
+        return runCatching { InetAddress.getByName(config.platformIp).hostAddress == host }
+            .getOrDefault(false)
     }
 
     private fun buildSdp(mediaPort: Int, ssrc: Int): String = buildString {
@@ -327,19 +401,19 @@ class Gb28181Client(
         append("y=$ssrc\r\n")
     }
 
-    private fun sendResponse(s: DatagramSocket, req: SipMessage, code: Int, body: String, contentType: String?) {
+    private fun sendResponse(t: SipTransport, req: SipMessage, code: Int, body: String, contentType: String?) {
         val r = req.response(code, bodyText = body, contentType = contentType)
-        r.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort>")
-        send(s, r)
+        val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
+        r.setHeader("Contact", "<sip:$sipUser@$localIp:$localPort$contactSuffix>")
+        send(t, r)
     }
 
-    private fun send(s: DatagramSocket, msg: SipMessage) {
-        val data = msg.serialize()
-        s.send(DatagramPacket(data, data.size, InetAddress.getByName(config.platformIp), config.platformPort))
+    private fun send(t: SipTransport, msg: SipMessage) {
+        t.send(msg)
     }
 
     private fun sendXml(body: String) {
-        val s = socket ?: return
+        val t = transport ?: return
         cseq++
         val req = buildRequest(
             "MESSAGE",
@@ -351,10 +425,10 @@ class Gb28181Client(
             "Application/MANSCDP+xml",
             null,
         )
-        send(s, req)
+        send(t, req)
     }
 
-    private fun sendCatalog(s: DatagramSocket, querySn: String) {
+    private fun sendCatalog(t: SipTransport, querySn: String) {
         val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
         val items = StringBuilder()
         items.append(
@@ -383,7 +457,7 @@ class Gb28181Client(
         sendXml(body)
     }
 
-    private fun sendDeviceInfo(s: DatagramSocket, querySn: String) {
+    private fun sendDeviceInfo(t: SipTransport, querySn: String) {
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>DeviceInfo</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<DeviceName>${config.deviceName}</DeviceName><Result>OK</Result>" +
@@ -392,7 +466,7 @@ class Gb28181Client(
         sendXml(body)
     }
 
-    private fun sendDeviceStatus(s: DatagramSocket, querySn: String) {
+    private fun sendDeviceStatus(t: SipTransport, querySn: String) {
         val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>DeviceStatus</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
@@ -401,7 +475,7 @@ class Gb28181Client(
         sendXml(body)
     }
 
-    private fun sendBasicParam(s: DatagramSocket, querySn: String) {
+    private fun sendBasicParam(t: SipTransport, querySn: String) {
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>ConfigDownload</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<Result>OK</Result><BasicParam><Name>${config.deviceName}</Name><Expiration>3600</Expiration>" +
@@ -410,7 +484,7 @@ class Gb28181Client(
         sendXml(body)
     }
 
-    private fun sendControlAck(s: DatagramSocket, querySn: String) {
+    private fun sendControlAck(t: SipTransport, querySn: String) {
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>DeviceControl</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<Result>OK</Result></Response>"

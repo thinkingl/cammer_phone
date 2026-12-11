@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
@@ -17,7 +18,6 @@ import top.lizhixing.cammerphone.media.StreamHub
 import top.lizhixing.cammerphone.protocol.RtspPushClient
 import top.lizhixing.cammerphone.protocol.gb28181.Gb28181Client
 import java.text.SimpleDateFormat
-import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -31,8 +31,9 @@ class StreamEngine(private val context: Context) {
     private var hub: StreamHub? = null
     private var camera: Camera2VideoSource? = null
     private var audio: AacEncoder? = null
-    private val clients = Collections.synchronizedList(ArrayList<RtspPushClient>())
-    private val gbClients = Collections.synchronizedList(ArrayList<Gb28181Client>())
+    private val rtspClients = ConcurrentHashMap<String, RtspPushClient>()
+    private val gbClients = ConcurrentHashMap<String, Gb28181Client>()
+    private val targetLock = Any()
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private var statsThread: Thread? = null
     private var startedAt = 0L
@@ -128,47 +129,7 @@ class StreamEngine(private val context: Context) {
 
         val enabled = config.targets.filter { it.enabled }
         if (enabled.isEmpty()) log("没有启用的推流目标")
-        for (t in enabled) {
-            when (t.protocol) {
-                TargetProtocol.RTSP_PUSH -> {
-                    statuses[t.id] = TargetStatus(t.id, t.name, t.url, TargetState.IDLE, "等待编码器")
-                    val client = RtspPushClient(
-                        target = t,
-                        hub = h,
-                        onStatus = { st ->
-                            statuses[st.id] = st
-                            publishState()
-                        },
-                        onLog = ::log,
-                    )
-                    clients.add(client)
-                    client.start()
-                }
-
-                TargetProtocol.GB28181 -> {
-                    statuses[t.id] = TargetStatus(
-                        id = t.id,
-                        name = t.name,
-                        url = "${t.gb.platformIp}:${t.gb.platformPort}",
-                        state = TargetState.CONNECTING,
-                        detail = "注册中",
-                    )
-                    val client = Gb28181Client(
-                        config = t.gb,
-                        hub = h,
-                        onStatus = { st ->
-                            statuses[st.id] = st
-                            publishState()
-                        },
-                        onLog = ::log,
-                        targetId = t.id,
-                        targetName = t.name,
-                    )
-                    gbClients.add(client)
-                    client.start()
-                }
-            }
-        }
+        for (t in enabled) startTarget(t, h)
 
         _state.update { it.copy(running = true, starting = false, targets = sortedStatuses()) }
         startStats()
@@ -177,10 +138,12 @@ class StreamEngine(private val context: Context) {
     fun stop() {
         mainHandler.removeCallbacksAndMessages(null)
         if (!running.getAndSet(false)) return
-        clients.forEach { runCatching { it.stop() } }
-        clients.clear()
-        gbClients.forEach { runCatching { it.stop() } }
-        gbClients.clear()
+        synchronized(targetLock) {
+            rtspClients.values.forEach { runCatching { it.stop() } }
+            rtspClients.clear()
+            gbClients.values.forEach { runCatching { it.stop() } }
+            gbClients.clear()
+        }
         runCatching { camera?.stop() }
         camera = null
         runCatching { audio?.stop() }
@@ -205,6 +168,110 @@ class StreamEngine(private val context: Context) {
     fun requestKeyFrame() {
         camera?.requestKeyFrame()
     }
+
+    /**
+     * 只应用目标列表变化：新增/删除/修改某个目标时，只重连受影响的目标，
+     * 摄像头、编码器和其它目标保持不动。
+     */
+    fun applyTargets(newTargets: List<PushTarget>) {
+        val oldTargets = currentConfig.targets
+        currentConfig = currentConfig.copy(targets = newTargets)
+        if (!running.get()) return
+        val h = hub ?: return
+        Thread({
+            synchronized(targetLock) {
+                if (!running.get()) return@Thread
+                val oldById = oldTargets.associateBy { it.id }
+                val newById = newTargets.associateBy { it.id }
+
+                for (id in oldById.keys - newById.keys) {
+                    if (!running.get()) return@Thread
+                    stopTarget(id)
+                }
+
+                for (t in newTargets) {
+                    if (!running.get()) return@Thread
+                    val before = oldById[t.id]
+                    when {
+                        before == null -> {
+                            if (t.enabled) startTarget(t, h) else reportStopped(t)
+                        }
+                        before == t -> Unit
+                        !t.enabled -> {
+                            stopTarget(t.id)
+                            reportStopped(t)
+                        }
+                        onlyNameChanged(before, t) -> {
+                            statuses[t.id] = statuses[t.id]?.copy(name = t.name)
+                                ?: TargetStatus(t.id, t.name, t.summary, TargetState.IDLE, "等待启动")
+                        }
+                        else -> {
+                            stopTarget(t.id)
+                            startTarget(t, h)
+                        }
+                    }
+                }
+                publishState()
+                log("目标配置已更新")
+            }
+        }, "cammer-targets").start()
+    }
+
+    private fun startTarget(t: PushTarget, h: StreamHub) {
+        when (t.protocol) {
+            TargetProtocol.RTSP_PUSH -> {
+                statuses[t.id] = TargetStatus(t.id, t.name, t.url, TargetState.IDLE, "等待编码器")
+                val client = RtspPushClient(
+                    target = t,
+                    hub = h,
+                    onStatus = { st ->
+                        statuses[st.id] = st
+                        publishState()
+                    },
+                    onLog = ::log,
+                )
+                rtspClients[t.id] = client
+                client.start()
+            }
+
+            TargetProtocol.GB28181 -> {
+                statuses[t.id] = TargetStatus(
+                    id = t.id,
+                    name = t.name,
+                    url = "${t.gb.platformIp}:${t.gb.platformPort}",
+                    state = TargetState.CONNECTING,
+                    detail = "注册中",
+                )
+                val client = Gb28181Client(
+                    config = t.gb,
+                    hub = h,
+                    onStatus = { st ->
+                        statuses[st.id] = st
+                        publishState()
+                    },
+                    onLog = ::log,
+                    targetId = t.id,
+                    targetName = t.name,
+                )
+                gbClients[t.id] = client
+                client.start()
+            }
+        }
+    }
+
+    private fun stopTarget(id: String) {
+        rtspClients.remove(id)?.let { runCatching { it.stop() } }
+        gbClients.remove(id)?.let { runCatching { it.stop() } }
+        statuses.remove(id)
+    }
+
+    private fun reportStopped(t: PushTarget) {
+        statuses[t.id] = TargetStatus(t.id, t.name, t.summary, TargetState.STOPPED, "已停用")
+        publishState()
+    }
+
+    private fun onlyNameChanged(a: PushTarget, b: PushTarget): Boolean =
+        a.copy(name = b.name) == b
 
     /**
      * 画面几何变化（旋转/镜像/填充/校准）：直接改运行中的 GL 变换，不重连推流。

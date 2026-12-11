@@ -160,6 +160,10 @@ class MainActivity : ComponentActivity() {
             state = state,
             localIp = localIp,
             onConfigChange = ::persist,
+            onTargetsChanged = { updated ->
+                persist(updated)
+                if (state.running || state.starting) engine.applyTargets(updated.targets)
+            },
             onStart = ::start,
             onStop = ::stop,
             onSwitchCamera = ::switchCamera,

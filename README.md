@@ -28,7 +28,9 @@ cammer_phone/
 - 预览页提供「拍照」和「画面校准」弹窗（旋转 / 镜像 / 填充模式 / 重置）
 - 拍照保存到 App 外部目录 `Android/data/top.lizhixing.cammerphone/files/Pictures/`
 - RTSP 推流客户端：OPTIONS / ANNOUNCE / SETUP / RECORD，RTP over TCP interleaved
-- 多推流目标：统一在「目标」页管理 RTSP 推流 / GB28181，添加时选择协议并填写参数，支持多目标独立重连
+- 多推流目标：统一在「目标」页管理 RTSP 推流 / GB28181，添加时选择协议并填写参数
+- 目标默认只读，点「修改」后编辑；保存只重连当前目标，其他目标不受影响
+- 目标列表用横向标签切换，长 SIP ID 单行完整显示，支持一键复制
 - 前台服务 + WakeLock + Wi-Fi Lock，锁屏/切后台继续推流
 - Compose UI：预览、推流状态、目标管理、编码参数、运行日志
 - 手机端编码为 **H.264 Baseline + AAC-LC**，x-media RTSP 输入可直接接收
@@ -140,6 +142,8 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 - 测试设备：`32000000001120000046`，通道 `32000000001320000203`，报警通道 `32000000001340001381`
 - 默认密码在目标卡片的 GB28181 参数里配置，保存后重新开始推流生效
 - RTP 负载默认 1200 字节，降低 NAT/VPN 路径分片丢包概率
+- 支持 SIP 传输 UDP / TCP（TCP 媒体暂未支持）；用户名留空时使用设备 SIP ID
+- 目标卡片默认只读，点「修改」后编辑，保存后只重连该目标
 
 > 已在 2026-12-11 真机验证：注册到 172.16.240.76:33002（UDP）成功，Catalog 正常，
 > 平台预览出图。关键兼容项：RTP MTU 1200、SDP 使用 NAT 学习到的公网 IP。

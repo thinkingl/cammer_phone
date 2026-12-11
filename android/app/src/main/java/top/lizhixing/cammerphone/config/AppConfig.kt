@@ -79,7 +79,7 @@ data class PushTarget(
 data class GbConfig(
     val enabled: Boolean = true,
     val platformIp: String = "172.16.240.76",
-    val platformPort: Int = 33001,
+    val platformPort: Int = 33002,
     val platformId: String = "32000000002000000000",
     val sipDomain: String = "3200000000",
     val deviceId: String = "32000000001120000046",
@@ -213,7 +213,7 @@ object ConfigCodec {
                 gb = GbConfig(
                     enabled = g?.optBoolean("enabled", true) ?: true,
                     platformIp = g?.optString("platformIp", "172.16.240.76") ?: "172.16.240.76",
-                    platformPort = g?.optInt("platformPort", 33001) ?: 33001,
+                    platformPort = g?.optInt("platformPort", 33002) ?: 33002,
                     platformId = g?.optString("platformId", "32000000002000000000") ?: "32000000002000000000",
                     sipDomain = g?.optString("sipDomain", "3200000000") ?: "3200000000",
                     deviceId = g?.optString("deviceId", "32000000001120000046") ?: "32000000001120000046",

@@ -5,6 +5,7 @@ import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +51,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -210,11 +214,19 @@ private fun PreviewTab(
     var showCalibration by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val aspect = when {
+            val targetAspect = when {
                 state.running && state.width > 0 && state.height > 0 -> state.width.toFloat() / state.height
                 config.video.rotation == 90 || config.video.rotation == 270 -> 9f / 16f
                 else -> 16f / 9f
             }
+            val fullAspect = when {
+                state.running && state.previewAspect > 0f -> state.previewAspect
+                config.video.rotation == 90 || config.video.rotation == 270 -> 3f / 4f
+                else -> 4f / 3f
+            }
+            // 裁切模式：预览完整摄像头画面，并画出编码裁切框（方案 1）
+            // 拉伸模式：预览直接显示被拉伸后的最终画面（方案 2）
+            val aspect = if (config.video.crop) fullAspect else targetAspect
             val maxH = 300.dp
             val h = (maxWidth / aspect).coerceAtMost(maxH)
             val w = h * aspect
@@ -223,7 +235,12 @@ private fun PreviewTab(
                 colors = CardDefaults.cardColors(containerColor = Color.Black),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize()) {
+                    CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
+                    if (config.video.crop) {
+                        CropGuide(fullAspect, targetAspect, Modifier.fillMaxSize())
+                    }
+                }
             }
         }
 
@@ -344,6 +361,33 @@ private fun PreviewTab(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun CropGuide(fullAspect: Float, targetAspect: Float, modifier: Modifier) {
+    if (fullAspect <= 0f || targetAspect <= 0f) return
+    Canvas(modifier) {
+        var cw = size.width
+        var ch = size.height
+        if (fullAspect > targetAspect) {
+            cw = size.width * (targetAspect / fullAspect)
+        } else {
+            ch = size.height * (fullAspect / targetAspect)
+        }
+        val left = (size.width - cw) / 2f
+        val top = (size.height - ch) / 2f
+        val mask = Color(0x66000000)
+        drawRect(mask, Offset(0f, 0f), Size(size.width, top))
+        drawRect(mask, Offset(0f, top + ch), Size(size.width, size.height - (top + ch)))
+        drawRect(mask, Offset(0f, top), Size(left, ch))
+        drawRect(mask, Offset(left + cw, top), Size(size.width - (left + cw), ch))
+        drawRect(
+            color = WebPrimary,
+            topLeft = Offset(left, top),
+            size = Size(cw, ch),
+            style = Stroke(width = 2.dp.toPx()),
+        )
     }
 }
 
@@ -518,15 +562,24 @@ private fun ParamsTab(
     onConfigChange: (AppConfig) -> Unit,
 ) {
     val v = config.video
+    var showCustom by remember { mutableStateOf(false) }
+    var customW by remember { mutableStateOf(v.width.toString()) }
+    var customH by remember { mutableStateOf(v.height.toString()) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceDropdown(
                 "分辨率", "${v.width}x${v.height}",
-                listOf("1920x1080", "1280x720", "960x540", "640x480"),
+                listOf("3840x2160", "1920x1080", "1280x720", "960x540", "640x480", "640x360", "自定义…"),
                 Modifier.weight(1f), !running,
             ) { text ->
-                val (w, h) = text.split("x").map { it.toInt() }
-                onConfigChange(config.copy(video = v.copy(width = w, height = h)))
+                if (text == "自定义…") {
+                    customW = v.width.toString()
+                    customH = v.height.toString()
+                    showCustom = true
+                } else {
+                    val (w, h) = text.split("x").map { it.toInt() }
+                    onConfigChange(config.copy(video = v.copy(width = w, height = h)))
+                }
             }
             ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "25fps", "30fps"), Modifier.weight(1f), !running) {
                 onConfigChange(config.copy(video = v.copy(fps = it.removeSuffix("fps").toInt())))
@@ -595,6 +648,49 @@ private fun ParamsTab(
             Text("编码参数在推流中不可修改，停止后生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.weight(1f))
+    }
+
+    if (showCustom) {
+        AlertDialog(
+            onDismissRequest = { showCustom = false },
+            title = { Text("自定义分辨率") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customW,
+                            onValueChange = { customW = it.filter(Char::isDigit).take(4) },
+                            label = { Text("宽") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = customH,
+                            onValueChange = { customH = it.filter(Char::isDigit).take(4) },
+                            label = { Text("高") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        "宽高需为偶数，且不超过手机编码能力；不支持时会自动回退到最近的支持分辨率。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val w = ((customW.toIntOrNull() ?: v.width) / 2 * 2).coerceIn(160, 4096)
+                    val h = ((customH.toIntOrNull() ?: v.height) / 2 * 2).coerceIn(120, 4096)
+                    onConfigChange(config.copy(video = v.copy(width = w, height = h)))
+                    showCustom = false
+                }) { Text("应用") }
+            },
+            dismissButton = { TextButton(onClick = { showCustom = false }) { Text("取消") } },
+        )
     }
 }
 

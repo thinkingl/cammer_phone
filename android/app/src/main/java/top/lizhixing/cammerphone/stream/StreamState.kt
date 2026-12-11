@@ -25,6 +25,10 @@ data class StreamState(
     val cameraLabel: String = "",
     val width: Int = 0,
     val height: Int = 0,
+    /** 裁切前完整画面（旋转后）的宽高比，用于预览裁切框 */
+    val previewAspect: Float = 0f,
+    val previewWidth: Int = 0,
+    val previewHeight: Int = 0,
     val fps: Int = 0,
     val videoBitrateKbps: Int = 0,
     val audioEnabled: Boolean = false,

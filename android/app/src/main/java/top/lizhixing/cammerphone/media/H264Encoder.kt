@@ -2,6 +2,7 @@ package top.lizhixing.cammerphone.media
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Bundle
 import android.util.Log
@@ -18,9 +19,29 @@ class H264Encoder(
     private val onFrame: (EncodedFrame) -> Unit,
     private val onError: (String) -> Unit,
 ) {
-    private companion object {
-        const val TAG = "H264Encoder"
-        const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
+    companion object {
+        private const val TAG = "H264Encoder"
+        private const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
+
+        /** 检查编码器能力，不支持时回退到最近的常用分辨率。 */
+        fun resolveSize(width: Int, height: Int): Pair<Int, Int> {
+            val info = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { it.isEncoder && it.supportedTypes.contains(MIME) } ?: return width to height
+            val caps = runCatching { info.getCapabilitiesForType(MIME).videoCapabilities }.getOrNull()
+                ?: return width to height
+            if (caps.isSizeSupported(width, height)) return width to height
+            val candidates = listOf(
+                3840 to 2160, 2560 to 1440, 1920 to 1080, 1280 to 720,
+                960 to 540, 640 to 480, 640 to 360, 480 to 360,
+            )
+            for ((w, h) in candidates) {
+                if (caps.isSizeSupported(w, h)) {
+                    Log.w(TAG, "encoder doesn't support ${width}x$height, fallback to ${w}x$h")
+                    return w to h
+                }
+            }
+            return width to height
+        }
     }
 
     private var codec: MediaCodec? = null

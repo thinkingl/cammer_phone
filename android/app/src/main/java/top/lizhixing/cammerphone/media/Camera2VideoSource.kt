@@ -133,8 +133,14 @@ class Camera2VideoSource(
             if (config.rotation < 0) {
                 runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
             }
+            val resolvable = H264Encoder.resolveSize(config.width, config.height)
+            val targetW = resolvable.first
+            val targetH = resolvable.second
+            if (targetW != config.width || targetH != config.height) {
+                onLog("编码器不支持 ${config.width}x${config.height}，使用 ${targetW}x${targetH}")
+            }
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            val size = chooseSize(map, config.width, config.height)
+            val size = chooseSize(map, targetW, targetH)
                 ?: run {
                     onError("摄像头不支持 ${config.width}x${config.height}")
                     return
@@ -150,8 +156,13 @@ class Camera2VideoSource(
             val swap = rotation % 180 != 0
             // 编码/预览目标尺寸使用用户配置的分辨率，而不是摄像头采集尺寸；
             // 采集尺寸可能为 4:3，由 GL 按目标比例裁切/拉伸。
-            dstWidth = if (swap) config.height else config.width
-            dstHeight = if (swap) config.width else config.height
+            dstWidth = if (swap) targetH else targetW
+            dstHeight = if (swap) targetW else targetH
+            val previewW = if (swap) size.height else size.width
+            val previewH = if (swap) size.width else size.height
+            hub.previewWidth = previewW
+            hub.previewHeight = previewH
+            hub.previewAspect = previewW.toFloat() / previewH
             onLog("相机 $id ${size.width}x${size.height} 旋转 $rotation° -> ${dstWidth}x${dstHeight}")
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {

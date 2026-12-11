@@ -9,6 +9,14 @@ class StreamHub {
     @Volatile
     var audioConfig: AudioCodecConfig? = null
 
+    /** 旋转后在预览中展示的完整画面尺寸/比例（裁切前） */
+    @Volatile
+    var previewWidth: Int = 0
+    @Volatile
+    var previewHeight: Int = 0
+    @Volatile
+    var previewAspect: Float = 0f
+
     @Volatile
     var keyFrameRequester: (() -> Unit)? = null
 

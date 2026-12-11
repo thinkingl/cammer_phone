@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
 import top.lizhixing.cammerphone.media.Camera2VideoSource
@@ -31,7 +32,7 @@ class StreamEngine(private val context: Context) {
     private var camera: Camera2VideoSource? = null
     private var audio: AacEncoder? = null
     private val clients = Collections.synchronizedList(ArrayList<RtspPushClient>())
-    private var gbClient: Gb28181Client? = null
+    private val gbClients = Collections.synchronizedList(ArrayList<Gb28181Client>())
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private var statsThread: Thread? = null
     private var startedAt = 0L
@@ -125,37 +126,48 @@ class StreamEngine(private val context: Context) {
             }
         }
 
-        if (config.gb.enabled) {
-            statuses["gb28181"] = TargetStatus(
-                id = "gb28181",
-                name = "GB28181",
-                url = "${config.gb.platformIp}:${config.gb.platformPort}",
-                state = TargetState.CONNECTING,
-                detail = "注册中",
-            )
-            gbClient = Gb28181Client(
-                config = config.gb,
-                hub = h,
-                onStatus = { st -> statuses[st.id] = st; publishState() },
-                onLog = ::log,
-            ).also { it.start() }
-        }
-
-        val enabled = config.targets.filter { it.enabled && it.url.isNotBlank() }
+        val enabled = config.targets.filter { it.enabled }
         if (enabled.isEmpty()) log("没有启用的推流目标")
         for (t in enabled) {
-            statuses[t.id] = TargetStatus(t.id, t.name, t.url, TargetState.IDLE, "等待编码器")
-            val client = RtspPushClient(
-                target = t,
-                hub = h,
-                onStatus = { st ->
-                    statuses[st.id] = st
-                    publishState()
-                },
-                onLog = ::log,
-            )
-            clients.add(client)
-            client.start()
+            when (t.protocol) {
+                TargetProtocol.RTSP_PUSH -> {
+                    statuses[t.id] = TargetStatus(t.id, t.name, t.url, TargetState.IDLE, "等待编码器")
+                    val client = RtspPushClient(
+                        target = t,
+                        hub = h,
+                        onStatus = { st ->
+                            statuses[st.id] = st
+                            publishState()
+                        },
+                        onLog = ::log,
+                    )
+                    clients.add(client)
+                    client.start()
+                }
+
+                TargetProtocol.GB28181 -> {
+                    statuses[t.id] = TargetStatus(
+                        id = t.id,
+                        name = t.name,
+                        url = "${t.gb.platformIp}:${t.gb.platformPort}",
+                        state = TargetState.CONNECTING,
+                        detail = "注册中",
+                    )
+                    val client = Gb28181Client(
+                        config = t.gb,
+                        hub = h,
+                        onStatus = { st ->
+                            statuses[st.id] = st
+                            publishState()
+                        },
+                        onLog = ::log,
+                        targetId = t.id,
+                        targetName = t.name,
+                    )
+                    gbClients.add(client)
+                    client.start()
+                }
+            }
         }
 
         _state.update { it.copy(running = true, starting = false, targets = sortedStatuses()) }
@@ -167,9 +179,8 @@ class StreamEngine(private val context: Context) {
         if (!running.getAndSet(false)) return
         clients.forEach { runCatching { it.stop() } }
         clients.clear()
-        runCatching { gbClient?.stop() }
-        gbClient = null
-        statuses.remove("gb28181")
+        gbClients.forEach { runCatching { it.stop() } }
+        gbClients.clear()
         runCatching { camera?.stop() }
         camera = null
         runCatching { audio?.stop() }

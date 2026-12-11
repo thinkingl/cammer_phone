@@ -33,6 +33,8 @@ class Gb28181Client(
     private val hub: StreamHub,
     private val onStatus: (TargetStatus) -> Unit,
     private val onLog: (String) -> Unit,
+    private val targetId: String = "gb28181",
+    private val targetName: String = "GB28181",
 ) {
     private companion object {
         const val TAG = "Gb28181"
@@ -53,8 +55,8 @@ class Gb28181Client(
     private var sn = 1
     private var publicIp: String? = null
     private var lastStatus = TargetStatus(
-        id = "gb28181",
-        name = "GB28181",
+        id = targetId,
+        name = targetName,
         url = "${config.platformIp}:${config.platformPort}",
         state = TargetState.IDLE,
     )

@@ -7,6 +7,8 @@ import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,7 +66,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import top.lizhixing.cammerphone.config.AppConfig
 import top.lizhixing.cammerphone.config.CameraFacing
 import top.lizhixing.cammerphone.config.FillMode
+import top.lizhixing.cammerphone.config.GbConfig
 import top.lizhixing.cammerphone.config.PushTarget
+import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.media.VideoGeometry
 import top.lizhixing.cammerphone.stream.StreamState
 import top.lizhixing.cammerphone.stream.TargetState
@@ -83,7 +87,7 @@ import top.lizhixing.cammerphone.ui.theme.WebTextSecondary
 import top.lizhixing.cammerphone.ui.theme.WebWarning
 import top.lizhixing.cammerphone.ui.theme.WebWarningBg
 
-private val TAB_TITLES = listOf("预览", "目标", "参数", "国标", "日志")
+private val TAB_TITLES = listOf("预览", "目标", "参数", "日志")
 
 @Composable
 fun MainScreen(
@@ -157,7 +161,6 @@ fun MainScreen(
                 )
                 1 -> TargetsTab(config, state, onConfigChange)
                 2 -> ParamsTab(config, state, onConfigChange)
-                3 -> GbTab(config, state, onConfigChange)
                 else -> LogsTab(state)
             }
         }
@@ -325,7 +328,7 @@ private fun PreviewTab(
                         "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Text(enabled.first().url, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(enabled.first().summary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (enabled.size > 1) {
                         Text("其余 ${enabled.size - 1} 个目标见「目标」页", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -452,25 +455,47 @@ private fun TargetsTab(
     onConfigChange: (AppConfig) -> Unit,
 ) {
     var page by remember { mutableStateOf(0) }
+    var showAdd by remember { mutableStateOf(false) }
     LaunchedEffect(config.targets.size) {
         page = page.coerceIn(0, (config.targets.size - 1).coerceAtLeast(0))
     }
     val target = config.targets.getOrNull(page)
     val status = state.targets.firstOrNull { it.id == target?.id }
+    val running = state.running || state.starting
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (target == null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("还没有推流目标")
-                    TextButton(onClick = { onConfigChange(config.copy(targets = listOf(PushTarget()))) }) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(0.5.dp, WebBorder),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("还没有推流目标", style = MaterialTheme.typography.titleSmall, color = WebTextPrimary)
+                    Text(
+                        "添加目标时先选择协议，再填写对应参数。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                    Button(onClick = { showAdd = true }, shape = RoundedCornerShape(8.dp)) {
                         Text("+ 添加目标")
                     }
                 }
             }
         } else {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(0.5.dp, WebBorder),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(
                             checked = target.enabled,
@@ -485,14 +510,38 @@ private fun TargetsTab(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    OutlinedTextField(
-                        value = target.url,
-                        onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(url = it))) },
-                        label = { Text("RTSP 推流地址") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            target.protocol.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = WebPrimary,
+                            modifier = Modifier
+                                .background(WebBlueBg, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (running) "运行中修改需重启推流" else "已保存",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WebTextSecondary,
+                        )
+                    }
+
+                    when (target.protocol) {
+                        TargetProtocol.RTSP_PUSH -> OutlinedTextField(
+                            value = target.url,
+                            onValueChange = { onConfigChange(config.replaceTarget(page, target.copy(url = it))) },
+                            label = { Text("RTSP 推流地址") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        TargetProtocol.GB28181 -> GbTargetFields(target.gb) { gb ->
+                            onConfigChange(config.replaceTarget(page, target.copy(gb = gb)))
+                        }
+                    }
+
                     if (status != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
@@ -505,23 +554,21 @@ private fun TargetsTab(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = {
-                            val list = config.targets.toMutableList().also { it.removeAt(page) }
-                            onConfigChange(config.copy(targets = list.ifEmpty { listOf(PushTarget()) }))
-                        }) { Text("删除此目标") }
-                        Spacer(Modifier.weight(1f))
-                        if (state.running) {
-                            Text("修改后需重启推流", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+
+                    TextButton(onClick = {
+                        val list = config.targets.toMutableList().also { it.removeAt(page) }
+                        onConfigChange(config.copy(targets = list))
+                    }) { Text("删除此目标") }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) {
                     Text("上一个")
                 }
-                Text("${page + 1} / ${config.targets.size}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "${page + 1} / ${config.targets.size} · ${target.protocol.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 OutlinedButton(
                     onClick = { page = (page + 1).coerceAtMost(config.targets.size - 1) },
                     enabled = page < config.targets.size - 1,
@@ -529,20 +576,151 @@ private fun TargetsTab(
                     Text("下一个")
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    val list = config.targets + PushTarget(
-                        name = "目标 ${config.targets.size + 1}",
-                        url = "rtsp://192.168.88.102:5544/cammer_phone_${config.targets.size + 1}",
-                    )
-                    onConfigChange(config.copy(targets = list))
-                    page = list.lastIndex
-                }) {
-                    Text("+ 添加")
-                }
+                TextButton(onClick = { showAdd = true }) { Text("+ 添加") }
             }
         }
-        Spacer(Modifier.weight(1f))
     }
+
+    if (showAdd) {
+        AddTargetDialog(
+            existingCount = config.targets.size,
+            onDismiss = { showAdd = false },
+            onAdd = { t ->
+                val list = config.targets + t
+                onConfigChange(config.copy(targets = list))
+                page = list.lastIndex
+                showAdd = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun GbTargetFields(gb: GbConfig, onChange: (GbConfig) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("平台 IP", gb.platformIp, Modifier.weight(1.6f), true) {
+                onChange(gb.copy(platformIp = it))
+            }
+            GbField("端口", gb.platformPort.toString(), Modifier.weight(1f), true, number = true) {
+                it.toIntOrNull()?.let { p -> onChange(gb.copy(platformPort = p)) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("SIP 域", gb.sipDomain, Modifier.weight(1f), true, number = true) {
+                onChange(gb.copy(sipDomain = it))
+            }
+            GbField("设备名称", gb.deviceName, Modifier.weight(1f), true) {
+                onChange(gb.copy(deviceName = it))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("设备 SIP ID", gb.deviceId, Modifier.weight(1f), true, number = true) {
+                onChange(gb.copy(deviceId = it))
+            }
+            GbField("通道 SIP ID", gb.channelId, Modifier.weight(1f), true, number = true) {
+                onChange(gb.copy(channelId = it))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.weight(1f), true, number = true) {
+                onChange(gb.copy(alarmChannelId = it))
+            }
+            GbField("密码", gb.password, Modifier.weight(1f), true, password = true) {
+                onChange(gb.copy(password = it))
+            }
+        }
+        Text(
+            "平台 ID ${gb.platformId} · 心跳 ${gb.heartbeatSec}s · RTP ${gb.rtpMtu}B",
+            style = MaterialTheme.typography.bodySmall,
+            color = WebTextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun AddTargetDialog(
+    existingCount: Int,
+    onDismiss: () -> Unit,
+    onAdd: (PushTarget) -> Unit,
+) {
+    val defaults = remember { GbConfig() }
+    var protocol by remember { mutableStateOf(TargetProtocol.RTSP_PUSH) }
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(PushTarget.DEFAULT_URL) }
+    var gbIp by remember { mutableStateOf(defaults.platformIp) }
+    var gbPort by remember { mutableStateOf(defaults.platformPort.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("添加推流目标") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceDropdown(
+                    "协议",
+                    protocol.label,
+                    TargetProtocol.entries.map { it.label },
+                    Modifier.fillMaxWidth(),
+                ) { text ->
+                    protocol = TargetProtocol.entries.first { it.label == text }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("名称（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                when (protocol) {
+                    TargetProtocol.RTSP_PUSH -> OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("RTSP 推流地址") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    TargetProtocol.GB28181 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GbField("平台 IP", gbIp, Modifier.weight(1.6f), true) { gbIp = it }
+                            GbField("端口", gbPort, Modifier.weight(1f), true, number = true) { gbPort = it }
+                        }
+                        Text(
+                            "创建后可在目标卡片里继续填写 SIP ID、密码等参数。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WebTextSecondary,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val n = name.ifBlank { "${protocol.label} ${existingCount + 1}" }
+                val target = when (protocol) {
+                    TargetProtocol.RTSP_PUSH -> PushTarget(
+                        name = n,
+                        protocol = TargetProtocol.RTSP_PUSH,
+                        url = url,
+                    )
+
+                    TargetProtocol.GB28181 -> PushTarget(
+                        name = n,
+                        protocol = TargetProtocol.GB28181,
+                        gb = GbConfig(
+                            platformIp = gbIp,
+                            platformPort = gbPort.toIntOrNull() ?: defaults.platformPort,
+                        ),
+                    )
+                }
+                onAdd(target)
+            }) { Text("添加") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 private fun AppConfig.replaceTarget(index: Int, target: PushTarget): AppConfig {
@@ -703,79 +881,6 @@ private fun ParamsTab(
             },
             dismissButton = { TextButton(onClick = { showCustom = false }) { Text("取消") } },
         )
-    }
-}
-
-@Composable
-private fun GbTab(
-    config: AppConfig,
-    state: StreamState,
-    onConfigChange: (AppConfig) -> Unit,
-) {
-    val gb = config.gb
-    val running = state.running || state.starting
-    val status = state.targets.firstOrNull { it.id == "gb28181" }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("GB28181 接入", style = MaterialTheme.typography.titleSmall, color = WebPrimary)
-                Text(
-                    "关键字段：设备 SIP ID / 通道 SIP ID；保存后重新开始推流生效",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WebTextSecondary,
-                )
-            }
-            Switch(
-                checked = gb.enabled,
-                enabled = !running,
-                onCheckedChange = { onConfigChange(config.copy(gb = gb.copy(enabled = it))) },
-            )
-        }
-        if (status != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).background(targetColor(status.state), CircleShape))
-                Spacer(Modifier.width(6.dp))
-                Text("${status.state.label} · ${status.detail}", style = MaterialTheme.typography.bodySmall, color = WebTextSecondary)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("平台 IP", gb.platformIp, Modifier.weight(1.6f), !running) {
-                onConfigChange(config.copy(gb = gb.copy(platformIp = it)))
-            }
-            GbField("端口", gb.platformPort.toString(), Modifier.weight(1f), !running, number = true) {
-                it.toIntOrNull()?.let { p -> onConfigChange(config.copy(gb = gb.copy(platformPort = p))) }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("SIP 域", gb.sipDomain, Modifier.weight(1f), !running, number = true) {
-                onConfigChange(config.copy(gb = gb.copy(sipDomain = it)))
-            }
-            GbField("设备名称", gb.deviceName, Modifier.weight(1f), !running) {
-                onConfigChange(config.copy(gb = gb.copy(deviceName = it)))
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("设备 SIP ID", gb.deviceId, Modifier.weight(1f), !running, number = true) {
-                onConfigChange(config.copy(gb = gb.copy(deviceId = it)))
-            }
-            GbField("通道 SIP ID", gb.channelId, Modifier.weight(1f), !running, number = true) {
-                onConfigChange(config.copy(gb = gb.copy(channelId = it)))
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.weight(1f), !running, number = true) {
-                onConfigChange(config.copy(gb = gb.copy(alarmChannelId = it)))
-            }
-            GbField("密码", gb.password, Modifier.weight(1f), !running, password = true) {
-                onConfigChange(config.copy(gb = gb.copy(password = it)))
-            }
-        }
-        Text(
-            "平台 ID ${gb.platformId}，心跳 ${gb.heartbeatSec}s；媒体发送为 PS/RTP(UDP) 96。",
-            style = MaterialTheme.typography.bodySmall,
-            color = WebTextSecondary,
-        )
-        Spacer(Modifier.weight(1f))
     }
 }
 

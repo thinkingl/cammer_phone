@@ -91,21 +91,40 @@ data class AudioConfig(
     val bitrateKbps: Int = 48,
 )
 
+enum class TargetProtocol(val label: String, val wire: String) {
+    RTSP_PUSH("RTSP 推流", "rtsp_push"),
+    GB28181("GB28181", "gb28181");
+
+    companion object {
+        fun fromWire(value: String?): TargetProtocol =
+            entries.firstOrNull { it.wire == value || it.name == value } ?: RTSP_PUSH
+    }
+}
+
 data class PushTarget(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "x-media",
-    val type: String = TYPE_RTSP_PUSH,
+    val protocol: TargetProtocol = TargetProtocol.RTSP_PUSH,
     val url: String = DEFAULT_URL,
+    val gb: GbConfig = GbConfig(),
     val enabled: Boolean = true,
 ) {
+    /** 预览页/状态栏里显示的目标地址。 */
+    val summary: String
+        get() = if (protocol == TargetProtocol.GB28181) {
+            "${gb.platformIp}:${gb.platformPort}"
+        } else {
+            url
+        }
+
     companion object {
         const val TYPE_RTSP_PUSH = "rtsp_push"
+        const val TYPE_GB28181 = "gb28181"
         const val DEFAULT_URL = "rtsp://192.168.88.102:5544/cammer_phone"
     }
 }
 
 data class GbConfig(
-    val enabled: Boolean = true,
     val platformIp: String = "172.16.240.76",
     val platformPort: Int = 33002,
     val platformId: String = "32000000002000000000",
@@ -126,8 +145,10 @@ data class GbConfig(
 data class AppConfig(
     val video: VideoConfig = VideoConfig(),
     val audio: AudioConfig = AudioConfig(),
-    val targets: List<PushTarget> = listOf(PushTarget()),
-    val gb: GbConfig = GbConfig(),
+    val targets: List<PushTarget> = listOf(
+        PushTarget(),
+        PushTarget(id = "gb28181", name = "GB28181", protocol = TargetProtocol.GB28181),
+    ),
 )
 
 object ConfigCodec {
@@ -158,34 +179,25 @@ object ConfigCodec {
             put("channels", config.audio.channels)
             put("bitrateKbps", config.audio.bitrateKbps)
         })
-        root.put("gb", JSONObject().apply {
-            put("enabled", config.gb.enabled)
-            put("platformIp", config.gb.platformIp)
-            put("platformPort", config.gb.platformPort)
-            put("platformId", config.gb.platformId)
-            put("sipDomain", config.gb.sipDomain)
-            put("deviceId", config.gb.deviceId)
-            put("channelId", config.gb.channelId)
-            put("alarmChannelId", config.gb.alarmChannelId)
-            put("password", config.gb.password)
-            put("deviceName", config.gb.deviceName)
-            put("manufacturer", config.gb.manufacturer)
-            put("model", config.gb.model)
-            put("firmware", config.gb.firmware)
-            put("heartbeatSec", config.gb.heartbeatSec)
-            put("rtpMtu", config.gb.rtpMtu)
-        })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
                 put(JSONObject().apply {
                     put("id", t.id)
                     put("name", t.name)
-                    put("type", t.type)
-                    put("url", t.url)
+                    put("protocol", t.protocol.name)
+                    put("type", t.protocol.wire)
                     put("enabled", t.enabled)
+                    put("url", t.url)
+                    if (t.protocol == TargetProtocol.GB28181) {
+                        put("gb", encodeGb(t.gb))
+                    }
                 })
             }
         })
+        // 兼容旧版本：旧版只读顶层 gb；写第一个 GB 目标即可
+        config.targets.firstOrNull { it.protocol == TargetProtocol.GB28181 }?.let { t ->
+            root.put("gb", encodeGb(t.gb).put("enabled", t.enabled))
+        }
         return root.toString()
     }
 
@@ -195,24 +207,56 @@ object ConfigCodec {
             val root = JSONObject(raw)
             val v = root.optJSONObject("video")
             val a = root.optJSONObject("audio")
+            val hasTargets = root.has("targets")
             val arr = root.optJSONArray("targets")
-            val targets = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        add(
-                            PushTarget(
-                                id = o.optString("id", UUID.randomUUID().toString()),
-                                name = o.optString("name", "target"),
-                                type = o.optString("type", PushTarget.TYPE_RTSP_PUSH),
-                                url = o.optString("url", PushTarget.DEFAULT_URL),
-                                enabled = o.optBoolean("enabled", true),
-                            )
-                        )
+            val targets = mutableListOf<PushTarget>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val protocol = runCatching {
+                        TargetProtocol.valueOf(o.optString("protocol", ""))
+                    }.getOrElse {
+                        TargetProtocol.fromWire(o.optString("type", ""))
                     }
+                    targets.add(
+                        PushTarget(
+                            id = o.optString("id", UUID.randomUUID().toString()),
+                            name = o.optString(
+                                "name",
+                                if (protocol == TargetProtocol.GB28181) "GB28181" else "target",
+                            ),
+                            protocol = protocol,
+                            url = o.optString("url", PushTarget.DEFAULT_URL),
+                            gb = if (protocol == TargetProtocol.GB28181) {
+                                decodeGb(o.optJSONObject("gb"))
+                            } else {
+                                GbConfig()
+                            },
+                            enabled = o.optBoolean("enabled", true),
+                        )
+                    )
                 }
-            }.ifEmpty { listOf(PushTarget()) }
-            val g = root.optJSONObject("gb")
+            }
+
+            // 旧配置：GB28181 是顶层 gb 对象，迁移成一个目标
+            val legacyGb = root.optJSONObject("gb")
+            if (legacyGb != null && targets.none { it.protocol == TargetProtocol.GB28181 }) {
+                targets.add(
+                    PushTarget(
+                        id = "gb28181",
+                        name = "GB28181",
+                        protocol = TargetProtocol.GB28181,
+                        gb = decodeGb(legacyGb),
+                        enabled = legacyGb.optBoolean("enabled", true),
+                    )
+                )
+            }
+
+            // 没有任何 targets 字段的旧配置：使用默认目标
+            if (targets.isEmpty() && !hasTargets) {
+                targets.addAll(AppConfig().targets)
+            }
+
             AppConfig(
                 video = VideoConfig(
                     width = v?.optInt("width", 1280) ?: 1280,
@@ -249,24 +293,45 @@ object ConfigCodec {
                     bitrateKbps = a?.optInt("bitrateKbps", 48) ?: 48,
                 ),
                 targets = targets,
-                gb = GbConfig(
-                    enabled = g?.optBoolean("enabled", true) ?: true,
-                    platformIp = g?.optString("platformIp", "172.16.240.76") ?: "172.16.240.76",
-                    platformPort = g?.optInt("platformPort", 33002) ?: 33002,
-                    platformId = g?.optString("platformId", "32000000002000000000") ?: "32000000002000000000",
-                    sipDomain = g?.optString("sipDomain", "3200000000") ?: "3200000000",
-                    deviceId = g?.optString("deviceId", "32000000001120000046") ?: "32000000001120000046",
-                    channelId = g?.optString("channelId", "32000000001320000203") ?: "32000000001320000203",
-                    alarmChannelId = g?.optString("alarmChannelId", "32000000001340001381") ?: "32000000001340001381",
-                    password = g?.optString("password", "Camapp2026") ?: "Camapp2026",
-                    deviceName = g?.optString("deviceName", "camapp-test2") ?: "camapp-test2",
-                    manufacturer = g?.optString("manufacturer", "CammerPhone") ?: "CammerPhone",
-                    model = g?.optString("model", "CammerPhone") ?: "CammerPhone",
-                    firmware = g?.optString("firmware", "0.1.0") ?: "0.1.0",
-                    heartbeatSec = g?.optInt("heartbeatSec", 60) ?: 60,
-                    rtpMtu = g?.optInt("rtpMtu", 1200) ?: 1200,
-                ),
             )
         }.getOrDefault(AppConfig())
+    }
+
+    private fun encodeGb(gb: GbConfig): JSONObject = JSONObject().apply {
+        put("platformIp", gb.platformIp)
+        put("platformPort", gb.platformPort)
+        put("platformId", gb.platformId)
+        put("sipDomain", gb.sipDomain)
+        put("deviceId", gb.deviceId)
+        put("channelId", gb.channelId)
+        put("alarmChannelId", gb.alarmChannelId)
+        put("password", gb.password)
+        put("deviceName", gb.deviceName)
+        put("manufacturer", gb.manufacturer)
+        put("model", gb.model)
+        put("firmware", gb.firmware)
+        put("heartbeatSec", gb.heartbeatSec)
+        put("rtpMtu", gb.rtpMtu)
+    }
+
+    private fun decodeGb(o: JSONObject?): GbConfig {
+        val d = GbConfig()
+        if (o == null) return d
+        return d.copy(
+            platformIp = o.optString("platformIp", d.platformIp),
+            platformPort = o.optInt("platformPort", d.platformPort),
+            platformId = o.optString("platformId", d.platformId),
+            sipDomain = o.optString("sipDomain", d.sipDomain),
+            deviceId = o.optString("deviceId", d.deviceId),
+            channelId = o.optString("channelId", d.channelId),
+            alarmChannelId = o.optString("alarmChannelId", d.alarmChannelId),
+            password = o.optString("password", d.password),
+            deviceName = o.optString("deviceName", d.deviceName),
+            manufacturer = o.optString("manufacturer", d.manufacturer),
+            model = o.optString("model", d.model),
+            firmware = o.optString("firmware", d.firmware),
+            heartbeatSec = o.optInt("heartbeatSec", d.heartbeatSec),
+            rtpMtu = o.optInt("rtpMtu", d.rtpMtu),
+        )
     }
 }

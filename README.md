@@ -130,6 +130,15 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
 
+## 测试环境
+
+平台、设备、通道、用户名/密码和网络地址记录在：
+
+- [`docs/gb28181-test-device.md`](docs/gb28181-test-device.md)
+
+> 重点：平台设备记录的用户名 `camapp-test2` **只用于 Digest 认证**；
+> SIP 的 From / To / Contact / REGISTER To 仍然使用设备 SIP ID。
+
 ## GB28181 接入（一期）
 
 在「目标」页点「+ 添加」，协议选择 `GB28181`，即可作为 GB28181 设备注册到监控平台
@@ -142,7 +151,7 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 - 测试设备：`32000000001120000046`，通道 `32000000001320000203`，报警通道 `32000000001340001381`
 - 默认密码在目标卡片的 GB28181 参数里配置，保存后重新开始推流生效
 - RTP 负载默认 1200 字节，降低 NAT/VPN 路径分片丢包概率
-- 支持 SIP 传输 UDP / TCP（TCP 媒体暂未支持）；用户名留空时使用设备 SIP ID
+- 支持 SIP 传输 UDP / TCP（TCP 媒体暂未支持）；SIP 认证用户名留空时使用设备 SIP ID
 - 目标卡片默认只读，点「修改」后编辑，保存后只重连该目标
 
 > 已在 2026-12-11 真机验证：注册到 172.16.240.76:33002（UDP）成功，Catalog 正常，

@@ -174,7 +174,7 @@ class Gb28181Client(
             val req = buildRequest(
                 method = "REGISTER",
                 requestUri = "sip:${config.platformId}@${config.sipDomain}",
-                toUser = sipUser,
+                toUser = config.deviceId,
                 callId = callId,
                 cseq = cseq,
                 body = "",
@@ -217,7 +217,7 @@ class Gb28181Client(
             val req = buildRequest(
                 method = "REGISTER",
                 requestUri = "sip:${config.platformId}@${config.sipDomain}",
-                toUser = sipUser,
+                toUser = config.deviceId,
                 callId = callId,
                 cseq = cseq,
                 body = "",
@@ -294,11 +294,11 @@ class Gb28181Client(
         req.requestUri = requestUri
         val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
         req.setHeader("Via", "SIP/2.0/${config.transport.name} $localIp:$localPort;rport;branch=z9hG4bK${SipMessage.randomHex(12)}")
-        req.setHeader("From", "<sip:$sipUser@${config.sipDomain}>;tag=${SipMessage.randomHex(8)}")
+        req.setHeader("From", "<sip:${config.deviceId}@${config.sipDomain}>;tag=${SipMessage.randomHex(8)}")
         req.setHeader("To", "<sip:$toUser@${config.sipDomain}>")
         req.setHeader("Call-ID", callId)
         req.setHeader("CSeq", "$cseq $method")
-        req.setHeader("Contact", "<sip:$sipUser@$localIp:$localPort$contactSuffix>")
+        req.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort$contactSuffix>")
         req.setHeader("Max-Forwards", "70")
         req.setHeader("User-Agent", "CammerPhone/0.1")
         if (contentType != null) req.setHeader("Content-Type", contentType)
@@ -404,7 +404,7 @@ class Gb28181Client(
     private fun sendResponse(t: SipTransport, req: SipMessage, code: Int, body: String, contentType: String?) {
         val r = req.response(code, bodyText = body, contentType = contentType)
         val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
-        r.setHeader("Contact", "<sip:$sipUser@$localIp:$localPort$contactSuffix>")
+        r.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort$contactSuffix>")
         send(t, r)
     }
 

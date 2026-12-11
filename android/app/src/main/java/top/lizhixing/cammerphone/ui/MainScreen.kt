@@ -903,7 +903,7 @@ private fun GbEditForm(gb: GbConfig, onChange: (GbConfig) -> Unit) {
             onChange(gb.copy(transport = GbTransport.entries.first { it.label == text }))
         }
         GbField(
-            "用户名（留空使用设备 ID）",
+            "SIP 认证用户名（留空使用设备 ID）",
             gb.username,
             Modifier.fillMaxWidth(),
             true,
@@ -1049,7 +1049,7 @@ private fun AddTargetDialog(
                             gbTransport = GbTransport.entries.first { it.label == text }
                         }
                         GbField(
-                            "用户名（留空使用设备 ID）",
+                            "SIP 认证用户名（留空使用设备 ID）",
                             username,
                             Modifier.fillMaxWidth(),
                             true,

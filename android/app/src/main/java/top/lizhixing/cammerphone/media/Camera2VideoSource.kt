@@ -75,12 +75,10 @@ class Camera2VideoSource(
             running.set(false)
             return
         }
-        val calibRotation = config.rotationFor(config.facing == CameraFacing.FRONT)
-        if (calibRotation < 0) {
-            orientationRestart = Runnable {
-                if (running.get() && config.rotationFor(config.facing == CameraFacing.FRONT) < 0) onOrientationChanged()
-            }
-            orientationListener = object : OrientationEventListener(context) {
+        orientationRestart = Runnable {
+            if (running.get()) onOrientationChanged()
+        }
+        orientationListener = object : OrientationEventListener(context) {
                 override fun onOrientationChanged(orientation: Int) {
                     if (orientation == ORIENTATION_UNKNOWN) return
                     val next = when {
@@ -100,7 +98,6 @@ class Camera2VideoSource(
                     }
                 }
             }.also { runCatching { it.enable() } }
-        }
         thread.start()
         handler = Handler(thread.looper)
         handler?.post { openCamera() }
@@ -132,10 +129,7 @@ class Camera2VideoSource(
             cameraId = id
             val chars = manager.getCameraCharacteristics(id)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            val calibRotation = config.rotationFor(wantFront)
-            if (calibRotation < 0) {
-                runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
-            }
+            runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
             val resolvable = H264Encoder.resolveSize(config.width, config.height)
             val targetW = resolvable.first
             val targetH = resolvable.second
@@ -162,7 +156,8 @@ class Camera2VideoSource(
             } else {
                 (sensorOrientation - deviceRotation + 360) % 360
             }
-            rotation = if (calibRotation >= 0) calibRotation else rawRotation
+            val offset = config.offsetFor(wantFront)
+            rotation = (rawRotation + offset) % 360
             // 输出分辨率严格使用配置值，不跟随设备方向自动交换宽高。
             dstWidth = targetW
             dstHeight = targetH

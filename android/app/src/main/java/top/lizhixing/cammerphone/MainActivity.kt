@@ -165,9 +165,8 @@ class MainActivity : ComponentActivity() {
             onSwitchCamera = ::switchCamera,
             onRotate = {
                 val front = config.video.facing == CameraFacing.FRONT
-                val current = config.video.rotationFor(front)
-                val base = if (current < 0) 0 else current
-                val updated = config.copy(video = config.video.withRotationFor(front, (base + 90) % 360))
+                val current = config.video.offsetFor(front)
+                val updated = config.copy(video = config.video.withOffsetFor(front, (current + 90) % 360))
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
@@ -186,7 +185,7 @@ class MainActivity : ComponentActivity() {
                 val front = config.video.facing == CameraFacing.FRONT
                 val updated = config.copy(
                     video = config.video
-                        .withRotationFor(front, -1)
+                        .withOffsetFor(front, 0)
                         .withMirrorFor(front, if (front) false else true),
                 )
                 persist(updated)

@@ -38,6 +38,9 @@ data class VideoConfig(
     val frontMirror: Boolean = CameraProfiles.defaultFrontMirror,
     val backRotation: Int = CameraProfiles.defaultBackRotation,
     val backMirror: Boolean = CameraProfiles.defaultBackMirror,
+    /** 自动方向之上的校准偏移；0/90/180/270 */
+    val frontOffset: Int = 0,
+    val backOffset: Int = 0,
 ) {
     fun rotationFor(front: Boolean): Int = if (front) frontRotation else backRotation
     fun mirrorFor(front: Boolean): Boolean = if (front) frontMirror else backMirror
@@ -45,6 +48,10 @@ data class VideoConfig(
         if (front) copy(frontRotation = value) else copy(backRotation = value)
     fun withMirrorFor(front: Boolean, value: Boolean): VideoConfig =
         if (front) copy(frontMirror = value) else copy(backMirror = value)
+
+    fun offsetFor(front: Boolean): Int = if (front) frontOffset else backOffset
+    fun withOffsetFor(front: Boolean, value: Int): VideoConfig =
+        if (front) copy(frontOffset = value) else copy(backOffset = value)
 
     val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
 }
@@ -92,6 +99,8 @@ object ConfigCodec {
             put("frontMirror", config.video.frontMirror)
             put("backRotation", config.video.backRotation)
             put("backMirror", config.video.backMirror)
+            put("frontOffset", config.video.frontOffset)
+            put("backOffset", config.video.backOffset)
         })
         root.put("audio", JSONObject().apply {
             put("enabled", config.audio.enabled)
@@ -156,6 +165,8 @@ object ConfigCodec {
                         ?: CameraProfiles.defaultBackRotation,
                     backMirror = v?.optBoolean("backMirror", CameraProfiles.defaultBackMirror)
                         ?: CameraProfiles.defaultBackMirror,
+                    frontOffset = v?.optInt("frontOffset", 0) ?: 0,
+                    backOffset = v?.optInt("backOffset", 0) ?: 0,
                 ),
                 audio = AudioConfig(
                     enabled = a?.optBoolean("enabled", true) ?: true,

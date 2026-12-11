@@ -105,8 +105,8 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 1. 始终使用 `SurfaceTexture.getTransformMatrix()` 采样；
 2. 在 GL 首帧解析 transform 的 2x2 旋转部分，计算 `effectiveRotation = 期望旋转 - transform 旋转`；
 3. 输出方向（横/竖）由设备重力方向单独决定，与旋转角解耦；
-4. 前后摄分别保存旋转/镜像校准；MIX 前置默认 270°（effective 180°）、后置自动 + 镜像开；
-5. 未知机型前后摄默认自动方向 + 镜像关，用户校准后会持久化；
+4. 前后摄分别保存「自动方向偏移 + 镜像」；旋转手机时始终按重力方向重新计算；
+5. MIX 默认：前置偏移 0° + 镜像关，后置偏移 0° + 镜像开；其他机型默认偏移 0° + 镜像关；
 5. 编码器不支持自定义分辨率时自动回退。
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。

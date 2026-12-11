@@ -222,10 +222,8 @@ private fun PreviewTab(
                 config.video.height > 0 -> config.video.width.toFloat() / config.video.height
                 else -> 16f / 9f
             }
-            val previewRotation = config.video.rotationFor(config.video.facing == CameraFacing.FRONT)
             val fullAspect = when {
                 state.running && state.previewAspect > 0f -> state.previewAspect
-                previewRotation == 90 || previewRotation == 270 -> 3f / 4f
                 else -> 4f / 3f
             }
             val aspect = if (config.video.crop) fullAspect else targetAspect
@@ -342,7 +340,7 @@ private fun PreviewTab(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "当前：旋转 ${if (config.video.rotationFor(config.video.facing == CameraFacing.FRONT) < 0) "自动" else "${config.video.rotationFor(config.video.facing == CameraFacing.FRONT)}°"} · " +
+                            "当前：自动 + ${config.video.offsetFor(config.video.facing == CameraFacing.FRONT)}° · " +
                                 "镜像 ${if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "开" else "关"} · " +
                                 "填充 ${if (config.video.crop) "裁切" else "拉伸"}",
                             style = MaterialTheme.typography.bodySmall,
@@ -609,12 +607,17 @@ private fun ParamsTab(
                 onConfigChange(config.copy(video = v.copy(facing = if (it == "前置") CameraFacing.FRONT else CameraFacing.BACK)))
             }
             ChoiceDropdown(
-                "画面旋转", if (v.rotationFor(v.facing == CameraFacing.FRONT) < 0) "自动" else "${v.rotationFor(v.facing == CameraFacing.FRONT)}°",
-                listOf("自动", "0°", "90°", "180°", "270°"),
+                "画面旋转（自动偏移）", if (v.offsetFor(v.facing == CameraFacing.FRONT) == 0) "自动" else "自动 + ${v.offsetFor(v.facing == CameraFacing.FRONT)}°",
+                listOf("自动", "自动 + 90°", "自动 + 180°", "自动 + 270°"),
                 Modifier.weight(1f), !running,
             ) {
-                val next = if (it == "自动") -1 else it.removeSuffix("°").toInt()
-                onConfigChange(config.copy(video = v.withRotationFor(v.facing == CameraFacing.FRONT, next)))
+                val next = when (it) {
+                    "自动 + 90°" -> 90
+                    "自动 + 180°" -> 180
+                    "自动 + 270°" -> 270
+                    else -> 0
+                }
+                onConfigChange(config.copy(video = v.withOffsetFor(v.facing == CameraFacing.FRONT, next)))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

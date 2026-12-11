@@ -21,6 +21,22 @@ object CameraProfiles {
     val defaultBackMirror: Boolean = isMix
 }
 
+enum class FillMode(val label: String) {
+    /** 等比放大铺满输出，超出部分裁掉（cover） */
+    CROP("裁切"),
+    /** 等比缩放到完整可见，留黑边（contain） */
+    FIT("适应"),
+    /** 非等比铺满，允许变形 */
+    STRETCH("拉伸");
+
+    val next: FillMode
+        get() = when (this) {
+            CROP -> FIT
+            FIT -> STRETCH
+            STRETCH -> CROP
+        }
+}
+
 data class VideoConfig(
     val width: Int = 1280,
     val height: Int = 720,
@@ -31,8 +47,8 @@ data class VideoConfig(
     /** -1 = 自动（重力/设备方向）；0/90/180/270 = 手动覆盖 */
     val rotation: Int = -1,
     val mirror: Boolean = true,
-    /** true=按目标比例居中裁切；false=拉伸填满 */
-    val crop: Boolean = true,
+    /** 填充方式：裁切 / 适应（留黑边）/ 拉伸 */
+    val fillMode: FillMode = FillMode.CROP,
     /** 各摄像头独立校准；-1=自动，0/90/180/270=固定旋转 */
     val frontRotation: Int = CameraProfiles.defaultFrontRotation,
     val frontMirror: Boolean = CameraProfiles.defaultFrontMirror,
@@ -114,7 +130,9 @@ object ConfigCodec {
             put("facing", config.video.facing.name)
             put("rotation", config.video.rotation)
             put("mirror", config.video.mirror)
-            put("crop", config.video.crop)
+            put("fillMode", config.video.fillMode.name)
+            // 兼容旧版本：旧逻辑只有裁切/拉伸两种
+            put("crop", config.video.fillMode == FillMode.CROP)
             put("frontRotation", config.video.frontRotation)
             put("frontMirror", config.video.frontMirror)
             put("backRotation", config.video.backRotation)
@@ -194,7 +212,13 @@ object ConfigCodec {
                         .getOrDefault(CameraFacing.BACK),
                     rotation = v?.optInt("rotation", -1) ?: -1,
                     mirror = v?.optBoolean("mirror", true) ?: true,
-                    crop = v?.optBoolean("crop", true) ?: true,
+                    fillMode = runCatching {
+                        FillMode.valueOf(v?.optString("fillMode", "") ?: "")
+                    }.getOrNull() ?: if (v?.optBoolean("crop", true) ?: true) {
+                        FillMode.CROP
+                    } else {
+                        FillMode.STRETCH
+                    },
                     frontRotation = v?.optInt("frontRotation", CameraProfiles.defaultFrontRotation)
                         ?: CameraProfiles.defaultFrontRotation,
                     frontMirror = v?.optBoolean("frontMirror", CameraProfiles.defaultFrontMirror)

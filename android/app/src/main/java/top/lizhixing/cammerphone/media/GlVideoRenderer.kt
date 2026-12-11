@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import top.lizhixing.cammerphone.config.FillMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -25,7 +26,7 @@ class GlVideoRenderer(
     private val dstHeight: Int,
     private val rotationDeg: Int,
     private val mirror: Boolean,
-    private val crop: Boolean,
+    private val fillMode: FillMode,
     private val imageAspect: Float,
     private val onReady: (SurfaceTexture, Surface) -> Unit,
     private val onError: (String) -> Unit,
@@ -47,12 +48,10 @@ class GlVideoRenderer(
     private val texMatrix = FloatArray(16)
     private val finalMatrix = FloatArray(16)
     private val rotationMatrix = FloatArray(16)
-    private val cropMatrix = FloatArray(16)
-    private val encoderMatrix = FloatArray(16)
-    private val previewMatrix = FloatArray(16)
     private val latch = CountDownLatch(1)
     private val started = AtomicBoolean(false)
     private var loggedPreview = false
+    private var loggedEncoder = false
     private var loggedMatrix = false
     private var texRotationAdjusted = false
 
@@ -162,10 +161,14 @@ class GlVideoRenderer(
                 Log.i(TAG, "SurfaceTexture rotation=$texRotation effectiveRotation=$effective")
             }
             Matrix.multiplyMM(finalMatrix, 0, rotationMatrix, 0, texMatrix, 0)
-            applyCrop(finalMatrix, dstWidth.toFloat() / dstHeight, encoderMatrix)
 
             core.makeCurrent(enc)
-            r.draw(textureId, encoderMatrix, dstWidth, dstHeight)
+            val ev = VideoGeometry.viewport(imageAspect, dstWidth, dstHeight, fillMode)
+            if (!loggedEncoder) {
+                loggedEncoder = true
+                Log.i(TAG, "encoder viewport=${ev.x},${ev.y} ${ev.width}x${ev.height} imageAspect=$imageAspect fill=$fillMode")
+            }
+            r.drawViewport(textureId, finalMatrix, ev.x, ev.y, ev.width, ev.height)
             core.setPresentationTime(enc, st.timestamp)
             core.swap(enc)
 
@@ -176,10 +179,10 @@ class GlVideoRenderer(
                 if (pw > 0 && ph > 0) {
                     if (!loggedPreview) {
                         loggedPreview = true
-                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$imageAspect crop=$crop")
+                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$imageAspect fill=$fillMode")
                     }
-                    applyCrop(finalMatrix, pw.toFloat() / ph, previewMatrix)
-                    r.draw(textureId, previewMatrix, pw, ph)
+                    val pv = VideoGeometry.viewport(imageAspect, pw, ph, fillMode)
+                    r.drawViewport(textureId, finalMatrix, pv.x, pv.y, pv.width, pv.height)
                 }
                 core.swap(prev)
             }
@@ -204,25 +207,10 @@ class GlVideoRenderer(
         return ((deg + 45) / 90 * 90) % 360
     }
 
-    /** 按目标宽高比居中裁切（crop=true）或拉伸（crop=false）。 */
-    private fun applyCrop(src: FloatArray, targetAspect: Float, out: FloatArray) {
-        if (!crop || targetAspect <= 0f || imageAspect <= 0f) {
-            System.arraycopy(src, 0, out, 0, 16)
-            return
-        }
-        var sx = 1f
-        var sy = 1f
-        if (imageAspect > targetAspect) {
-            sx = targetAspect / imageAspect
-        } else {
-            sy = imageAspect / targetAspect
-        }
-        Matrix.setIdentityM(cropMatrix, 0)
-        Matrix.translateM(cropMatrix, 0, 0.5f, 0.5f, 0f)
-        Matrix.scaleM(cropMatrix, 0, sx, sy, 1f)
-        Matrix.translateM(cropMatrix, 0, -0.5f, -0.5f, 0f)
-        Matrix.multiplyMM(out, 0, cropMatrix, 0, src, 0)
-    }
+    /**
+     * 用 viewport 做 aspect-fill：把完整画面绘制到比目标更大的区域并裁掉溢出部分，
+     * 避免通过纹理坐标缩放时不同 ROM 的 texture transform 造成拉伸。
+     */
 
     fun release() {
         if (!started.get()) return

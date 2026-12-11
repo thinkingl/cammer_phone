@@ -63,7 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import top.lizhixing.cammerphone.config.AppConfig
 import top.lizhixing.cammerphone.config.CameraFacing
+import top.lizhixing.cammerphone.config.FillMode
 import top.lizhixing.cammerphone.config.PushTarget
+import top.lizhixing.cammerphone.media.VideoGeometry
 import top.lizhixing.cammerphone.stream.StreamState
 import top.lizhixing.cammerphone.stream.TargetState
 import top.lizhixing.cammerphone.stream.TargetStatus
@@ -94,7 +96,7 @@ fun MainScreen(
     onSwitchCamera: () -> Unit,
     onRotate: () -> Unit,
     onToggleMirror: () -> Unit,
-    onToggleCrop: () -> Unit,
+    onCycleFillMode: () -> Unit,
     onResetOrientation: () -> Unit,
     onTakePhoto: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
@@ -148,7 +150,7 @@ fun MainScreen(
                     onSwitchCamera = onSwitchCamera,
                     onRotate = onRotate,
                     onToggleMirror = onToggleMirror,
-                    onToggleCrop = onToggleCrop,
+                    onCycleFillMode = onCycleFillMode,
                     onResetOrientation = onResetOrientation,
                     onTakePhoto = onTakePhoto,
                     onPreviewView = onPreviewView,
@@ -208,7 +210,7 @@ private fun PreviewTab(
     onSwitchCamera: () -> Unit,
     onRotate: () -> Unit,
     onToggleMirror: () -> Unit,
-    onToggleCrop: () -> Unit,
+    onCycleFillMode: () -> Unit,
     onResetOrientation: () -> Unit,
     onTakePhoto: () -> Unit,
     onPreviewView: (TextureView?) -> Unit,
@@ -228,7 +230,7 @@ private fun PreviewTab(
                 state.running && state.previewAspect > 0f -> state.previewAspect
                 else -> 4f / 3f
             }
-            val aspect = if (config.video.crop) fullAspect else targetAspect
+            val aspect = if (config.video.fillMode == FillMode.CROP) fullAspect else targetAspect
             val maxH = 300.dp
             val h = (maxWidth / aspect).coerceAtMost(maxH)
             val w = h * aspect
@@ -239,7 +241,7 @@ private fun PreviewTab(
             ) {
                 Box(Modifier.fillMaxSize()) {
                     CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
-                    if (config.video.crop) {
+                    if (config.video.fillMode == FillMode.CROP) {
                         CropGuide(fullAspect, targetAspect, Modifier.fillMaxSize())
                     }
                 }
@@ -344,7 +346,7 @@ private fun PreviewTab(
                         Text(
                             "当前：自动 + ${config.video.offsetFor(config.video.facing == CameraFacing.FRONT)}° · " +
                                 "镜像 ${if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "开" else "关"} · " +
-                                "填充 ${if (config.video.crop) "裁切" else "拉伸"}",
+                                "填充 ${config.video.fillMode.label}",
                             style = MaterialTheme.typography.bodySmall,
                             color = WebTextSecondary,
                         )
@@ -352,8 +354,8 @@ private fun PreviewTab(
                         OutlinedButton(onClick = onToggleMirror, modifier = Modifier.fillMaxWidth()) {
                             Text(if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "关闭镜像" else "开启镜像")
                         }
-                        OutlinedButton(onClick = onToggleCrop, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (config.video.crop) "切换为拉伸" else "切换为裁切")
+                        OutlinedButton(onClick = onCycleFillMode, modifier = Modifier.fillMaxWidth()) {
+                            Text("填充模式：${config.video.fillMode.label} → ${config.video.fillMode.next.label}")
                         }
                         OutlinedButton(onClick = onResetOrientation, modifier = Modifier.fillMaxWidth()) { Text("重置方向（0° + 镜像开）") }
                     }
@@ -371,15 +373,11 @@ private fun PreviewTab(
 private fun CropGuide(fullAspect: Float, targetAspect: Float, modifier: Modifier) {
     if (fullAspect <= 0f || targetAspect <= 0f) return
     Canvas(modifier) {
-        var cw = size.width
-        var ch = size.height
-        if (fullAspect > targetAspect) {
-            cw = size.width * (targetAspect / fullAspect)
-        } else {
-            ch = size.height * (fullAspect / targetAspect)
-        }
-        val left = (size.width - cw) / 2f
-        val top = (size.height - ch) / 2f
+        val guide = VideoGeometry.guideBox(fullAspect, targetAspect, size.width, size.height)
+        val left = guide.x
+        val top = guide.y
+        val cw = guide.width
+        val ch = guide.height
         val mask = Color(0x66000000)
         drawRect(mask, Offset(0f, 0f), Size(size.width, top))
         drawRect(mask, Offset(0f, top + ch), Size(size.width, size.height - (top + ch)))
@@ -625,12 +623,13 @@ private fun ParamsTab(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceDropdown(
                 "画面填充",
-                if (v.crop) "裁切" else "拉伸",
-                listOf("裁切", "拉伸"),
+                v.fillMode.label,
+                FillMode.entries.map { it.label },
                 Modifier.weight(1f),
                 !running,
             ) { text ->
-                onConfigChange(config.copy(video = v.copy(crop = text == "裁切")))
+                val mode = FillMode.entries.first { it.label == text }
+                onConfigChange(config.copy(video = v.copy(fillMode = mode)))
             }
             Spacer(Modifier.weight(1f))
         }

@@ -176,8 +176,8 @@ class MainActivity : ComponentActivity() {
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },
-            onToggleCrop = {
-                val updated = config.copy(video = config.video.copy(crop = !config.video.crop))
+            onCycleFillMode = {
+                val updated = config.copy(video = config.video.copy(fillMode = config.video.fillMode.next))
                 persist(updated)
                 if (state.running || state.starting) StreamingService.start(context)
             },

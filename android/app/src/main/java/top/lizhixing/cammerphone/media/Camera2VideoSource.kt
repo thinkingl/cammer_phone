@@ -226,7 +226,7 @@ class Camera2VideoSource(
                 dstHeight = dstHeight,
                 rotationDeg = rotation,
                 mirror = config.mirrorFor(frontCamera),
-                crop = config.crop,
+                fillMode = config.fillMode,
                 imageAspect = if (outputPortrait) {
                     cameraSize!!.height.toFloat() / cameraSize!!.width
                 } else {

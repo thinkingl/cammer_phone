@@ -79,7 +79,11 @@ class OesRenderer {
     }
 
     fun draw(textureId: Int, texMatrix: FloatArray, viewportW: Int, viewportH: Int) {
-        GLES20.glViewport(0, 0, viewportW, viewportH)
+        drawViewport(textureId, texMatrix, 0, 0, viewportW, viewportH)
+    }
+
+    fun drawViewport(textureId: Int, texMatrix: FloatArray, x: Int, y: Int, viewportW: Int, viewportH: Int) {
+        GLES20.glViewport(x, y, viewportW, viewportH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(program)

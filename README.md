@@ -9,6 +9,7 @@
 ```
 cammer_phone/
 ├── android/        # Android App（Kotlin + Compose，minSdk 26）
+├── docs/           # 设计与协议说明
 └── README.md
 ```
 
@@ -21,9 +22,9 @@ cammer_phone/
 - 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道）
 - 画面方向：默认自动（重力/设备方向），只旋转画面内容，不改变配置的输出分辨率
 - 输出分辨率严格保持配置值（如 1280x720 始终输出 1280x720，不会自动变 720x1280）
-- 画面填充：裁切（默认，按目标比例居中裁切）/ 拉伸，可随时切换
-- 预览窗口按配置分辨率比例展示，并直接显示最终裁切/拉伸后的画面，与推流码流一致
-- 预览页提供「拍照」和「画面校准」弹窗（旋转 / 镜像 / 裁切 / 重置）
+- 画面填充：裁切（默认，按目标比例居中裁切）/ 适应（完整可见 + 黑边）/ 拉伸，可随时切换
+- 预览策略：裁切模式显示完整画面并用蓝框标出推流区域；适应/拉伸模式直接显示最终画面
+- 预览页提供「拍照」和「画面校准」弹窗（旋转 / 镜像 / 填充模式 / 重置）
 - 拍照保存到 App 外部目录 `Android/data/top.lizhixing.cammerphone/files/Pictures/`
 - RTSP 推流客户端：OPTIONS / ANNOUNCE / SETUP / RECORD，RTP over TCP interleaved
 - 多推流目标：可同时向多个平台/路径推流，独立重连
@@ -38,6 +39,9 @@ cd android
 ./gradlew :app:assembleDebug
 adb -s 192.168.88.240:5555 install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s 192.168.88.240:5555 shell am start -n top.lizhixing.cammerphone/.MainActivity
+
+# 画面几何单元测试（生成标准测试图到 app/build/geometry-samples/）
+./gradlew :app:testDebugUnitTest
 ```
 
 包名：`top.lizhixing.cammerphone`。
@@ -95,6 +99,16 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 | 关键帧 | 1 s | 新客户端/断线重连快速出图 |
 | 方向 | 自动 | 重力传感器检测设备方向，旋转/裁切后保持真实上下方向；旋转手机自动重启管线 |
 | 音频 | 16 kHz 单声道 AAC-LC 48 kbps | 语音场景足够，带宽友好 |
+
+## 画面几何（旋转 / 裁切 / 适应 / 拉伸）
+
+完整设计、公式、当前设备数值和验收方法见：
+
+- [`docs/video-geometry.md`](docs/video-geometry.md)
+
+核心约束：输出分辨率始终为配置值；旋转矩阵只做旋转；裁切/适应/拉伸只通过
+`glViewport` 完成，viewport 宽高比严格等于内容宽高比，因此 CROP / FIT 不会改变
+物体比例。旧实现把非等比缩放塞进纹理矩阵，会在部分 HAL 上把画面拉成条纹。
 
 ## 相机方向兼容性
 

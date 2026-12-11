@@ -54,6 +54,7 @@ class GlVideoRenderer(
     private val started = AtomicBoolean(false)
     private var loggedPreview = false
     private var loggedMatrix = false
+    private var texRotationAdjusted = false
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -79,7 +80,7 @@ class GlVideoRenderer(
             st.setDefaultBufferSize(srcWidth, srcHeight)
             surfaceTexture = st
             renderer = OesRenderer()
-            buildRotationMatrix()
+            buildRotationMatrix(rotationDeg)
             st.setOnFrameAvailableListener({
                 if (frameScheduled.compareAndSet(false, true)) {
                     handler?.post {
@@ -109,11 +110,11 @@ class GlVideoRenderer(
         return ids[0]
     }
 
-    private fun buildRotationMatrix() {
+    private fun buildRotationMatrix(deg: Int) {
         Matrix.setIdentityM(rotationMatrix, 0)
         Matrix.translateM(rotationMatrix, 0, 0.5f, 0.5f, 0f)
-        // 顺时针 rotationDeg：OpenGL 正角度为逆时针，所以取负
-        Matrix.rotateM(rotationMatrix, 0, -rotationDeg.toFloat(), 0f, 0f, 1f)
+        // 顺时针 deg：OpenGL 正角度为逆时针，所以取负
+        Matrix.rotateM(rotationMatrix, 0, -deg.toFloat(), 0f, 0f, 1f)
         Matrix.translateM(rotationMatrix, 0, -0.5f, -0.5f, 0f)
         if (mirror) {
             // 镜像必须作用在旋转后的屏幕坐标系，否则旋转 180° 时会变成上下翻转
@@ -153,6 +154,13 @@ class GlVideoRenderer(
                 loggedMatrix = true
                 Log.i(TAG, "texMatrix=" + texMatrix.joinToString(",") + " rotation=$rotationDeg imageAspect=$imageAspect")
             }
+            if (!texRotationAdjusted) {
+                texRotationAdjusted = true
+                val texRotation = computeTextureRotation(texMatrix)
+                val effective = ((rotationDeg - texRotation) % 360 + 360) % 360
+                buildRotationMatrix(effective)
+                Log.i(TAG, "SurfaceTexture rotation=$texRotation effectiveRotation=$effective")
+            }
             Matrix.multiplyMM(finalMatrix, 0, rotationMatrix, 0, texMatrix, 0)
             applyCrop(finalMatrix, dstWidth.toFloat() / dstHeight, encoderMatrix)
 
@@ -180,6 +188,21 @@ class GlVideoRenderer(
         }
     }
 
+
+    /**
+     * 从 SurfaceTexture transform 中解析出 HAL 已经应用的旋转角。
+     * 不同 ROM/HAL 的 transform 可能包含 0/90/180/270 旋转（甚至带翻转），
+     * 这里解析旋转部分，避免应用层重复旋转。
+     */
+    private fun computeTextureRotation(m: FloatArray): Int {
+        val a = m[0]
+        val b = m[1]
+        if (kotlin.math.abs(a) < 1e-4f && kotlin.math.abs(b) < 1e-4f) return 0
+        val angle = Math.toDegrees(kotlin.math.atan2(b.toDouble(), a.toDouble()))
+        var deg = (-angle).toInt() % 360
+        if (deg < 0) deg += 360
+        return ((deg + 45) / 90 * 90) % 360
+    }
 
     /** 按目标宽高比居中裁切（crop=true）或拉伸（crop=false）。 */
     private fun applyCrop(src: FloatArray, targetAspect: Float, out: FloatArray) {

@@ -160,11 +160,7 @@ class Camera2VideoSource(
             } else {
                 (sensorOrientation - deviceRotation + 360) % 360
             }
-            rotation = if (config.rotation >= 0) {
-                config.rotation
-            } else {
-                (rawRotation - 90 + 360) % 360
-            }
+            rotation = if (config.rotation >= 0) config.rotation else rawRotation
             dstWidth = if (outputPortrait) targetH else targetW
             dstHeight = if (outputPortrait) targetW else targetH
             val previewW = if (outputPortrait) size.height else size.width

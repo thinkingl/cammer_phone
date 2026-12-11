@@ -95,6 +95,20 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 | 方向 | 自动 | 重力传感器检测设备方向，旋转/裁切后保持真实上下方向；旋转手机自动重启管线 |
 | 音频 | 16 kHz 单声道 AAC-LC 48 kbps | 语音场景足够，带宽友好 |
 
+## 相机方向兼容性
+
+不同 ROM/HAL 的 `SurfaceTexture` transform 不一致：有的返回单位矩阵，有的已经包含 90°/180° 旋转甚至翻转。应用层如果再按 `SENSOR_ORIENTATION` 旋转一次，就会在这类设备上多转 90°。
+
+当前实现：
+
+1. 始终使用 `SurfaceTexture.getTransformMatrix()` 采样；
+2. 在 GL 首帧解析 transform 的 2x2 旋转部分，计算 `effectiveRotation = 期望旋转 - transform 旋转`；
+3. 输出方向（横/竖）由设备重力方向单独决定，与旋转角解耦；
+4. 保留「画面校准」手动旋转/镜像/重置，并持久化；
+5. 编码器不支持自定义分辨率时自动回退。
+
+仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
+
 ## 已知限制 / 下一步
 
 - 一期只实现 RTSP 推流；RTSP Server（别人来拉）、ONVIF、GB28181 放后续。

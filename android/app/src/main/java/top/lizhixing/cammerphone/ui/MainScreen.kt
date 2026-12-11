@@ -40,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -852,7 +854,11 @@ private fun GbReadOnly(gb: GbConfig) {
     Section("平台连接") {
         InfoRow("地址", "${gb.platformIp}:${gb.platformPort}", mono = true)
         InfoRow("SIP 传输", gb.transport.label)
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("认证") {
         InfoRow("用户名", gb.username.ifBlank { gb.deviceId }, mono = gb.username.isNotBlank())
+        InfoRow("密码", "••••••••")
     }
     HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
     Section("SIP 设备") {
@@ -861,7 +867,6 @@ private fun GbReadOnly(gb: GbConfig) {
         InfoRow("设备 ID", gb.deviceId, mono = true, copy = true)
         InfoRow("通道 ID", gb.channelId, mono = true, copy = true)
         InfoRow("报警 ID", gb.alarmChannelId, mono = true, copy = true)
-        InfoRow("密码", "••••••••")
     }
     HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
     Section("高级") {
@@ -902,6 +907,9 @@ private fun GbEditForm(gb: GbConfig, onChange: (GbConfig) -> Unit) {
         ) { text ->
             onChange(gb.copy(transport = GbTransport.entries.first { it.label == text }))
         }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+    Section("认证") {
         GbField(
             "SIP 认证用户名（留空使用设备 ID）",
             gb.username,
@@ -909,6 +917,11 @@ private fun GbEditForm(gb: GbConfig, onChange: (GbConfig) -> Unit) {
             true,
             mono = true,
         ) { onChange(gb.copy(username = it)) }
+        PasswordField(
+            "密码",
+            gb.password,
+            Modifier.fillMaxWidth(),
+        ) { onChange(gb.copy(password = it)) }
     }
     HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
     Section("SIP 设备") {
@@ -928,9 +941,6 @@ private fun GbEditForm(gb: GbConfig, onChange: (GbConfig) -> Unit) {
         }
         GbField("报警通道 SIP ID", gb.alarmChannelId, Modifier.fillMaxWidth(), true, number = true, mono = true) {
             onChange(gb.copy(alarmChannelId = it))
-        }
-        GbField("密码", gb.password, Modifier.fillMaxWidth(), true, password = true) {
-            onChange(gb.copy(password = it))
         }
     }
     HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
@@ -1000,6 +1010,7 @@ private fun AddTargetDialog(
     var gbPort by remember { mutableStateOf(defaults.platformPort.toString()) }
     var gbTransport by remember { mutableStateOf(defaults.transport) }
     var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf(defaults.password) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1055,8 +1066,13 @@ private fun AddTargetDialog(
                             true,
                             mono = true,
                         ) { username = it }
+                        PasswordField(
+                            "密码",
+                            password,
+                            Modifier.fillMaxWidth(),
+                        ) { password = it }
                         Text(
-                            "创建后可在目标卡片里继续修改 SIP ID、密码等参数。",
+                            "创建后可在目标卡片里继续修改 SIP ID 等参数。",
                             style = MaterialTheme.typography.bodySmall,
                             color = WebTextSecondary,
                         )
@@ -1082,6 +1098,7 @@ private fun AddTargetDialog(
                             platformPort = gbPort.toIntOrNull() ?: defaults.platformPort,
                             transport = gbTransport,
                             username = username,
+                            password = password,
                         ),
                     )
                 }
@@ -1256,13 +1273,68 @@ private fun ParamsTab(
 }
 
 @Composable
+private fun PasswordField(
+    label: String,
+    value: String,
+    modifier: Modifier,
+    onChange: (String) -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (visible) {
+            VisualTransformation.None
+        } else {
+            PasswordVisualTransformation()
+        },
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                EyeIcon(visible)
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun EyeIcon(visible: Boolean) {
+    val color = if (visible) WebPrimary else WebTextSecondary
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.6.dp.toPx()
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.08f, h * 0.28f),
+            size = Size(w * 0.84f, h * 0.44f),
+            style = Stroke(width = stroke),
+        )
+        drawCircle(
+            color = color,
+            radius = h * 0.12f,
+            center = Offset(w / 2f, h / 2f),
+        )
+        if (!visible) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.20f, h * 0.80f),
+                end = Offset(w * 0.80f, h * 0.20f),
+                strokeWidth = stroke,
+            )
+        }
+    }
+}
+
+@Composable
 private fun GbField(
     label: String,
     value: String,
     modifier: Modifier,
     enabled: Boolean,
     number: Boolean = false,
-    password: Boolean = false,
     mono: Boolean = false,
     onChange: (String) -> Unit,
 ) {
@@ -1278,7 +1350,6 @@ private fun GbField(
             MaterialTheme.typography.bodyMedium
         },
         keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
-        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         modifier = modifier,
     )
 }

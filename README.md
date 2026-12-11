@@ -106,6 +106,8 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 2. 在 GL 首帧解析 transform 的 2x2 旋转部分，计算 `effectiveRotation = 期望旋转 - transform 旋转`；
 3. 输出方向（横/竖）由设备重力方向单独决定，与旋转角解耦；
 4. 前后摄分别保存「自动方向偏移 + 镜像」；旋转手机时始终按重力方向重新计算；
+   - 前摄开启镜像：`sensor + device`
+   - 前摄关闭镜像：`sensor - device`（否则横屏会倒）
 5. MIX 默认：前置偏移 0° + 镜像关，后置偏移 0° + 镜像开；其他机型默认偏移 0° + 镜像关；
 5. 编码器不支持自定义分辨率时自动回退。
 

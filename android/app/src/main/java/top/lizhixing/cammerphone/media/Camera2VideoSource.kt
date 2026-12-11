@@ -151,7 +151,10 @@ class Camera2VideoSource(
             } else {
                 deviceRotation == 0 || deviceRotation == 180
             }
-            val rawRotation = if (wantFront) {
+            // 前摄标准公式 (sensor + device) 通常配合“水平镜像”使用；
+            // 关闭镜像时，等价于把方向取反，改用 (sensor - device)，否则横屏会倒。
+            val frontMirror = config.mirrorFor(wantFront)
+            val rawRotation = if (wantFront && frontMirror) {
                 (sensorOrientation + deviceRotation) % 360
             } else {
                 (sensorOrientation - deviceRotation + 360) % 360

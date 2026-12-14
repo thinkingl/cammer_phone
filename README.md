@@ -22,6 +22,7 @@ cammer_phone/
 - 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道），随 RTSP/GB28181 上行
 - GB28181 语音对讲：G.711 PCMA/PCMU 播放平台音频，麦克风 G.711 上行
 - 支持平台 direct audio-only INVITE 和 Broadcast 通知 + 设备 INVITE 两种对讲流程
+- GB28181 SIP 注册/媒体状态持久化：进程重启先心跳探活，快速恢复注册和视频；服务端资源被拆则自动重新注册
 - 画面方向：默认自动（重力/设备方向），只旋转画面内容，不改变配置的输出分辨率
 - 旋转手机 / 改填充模式 / 改校准角度只更新 GL 变换，不重启编码器，也不断开 RTSP / GB28181 推流
 - 运行中切换前后摄像头只重开相机，复用编码器和推流会话，不会重新注册 GB28181
@@ -138,6 +139,13 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 上行 AAC 音频和 GB28181 G.711 对讲的设计、流程、限制和验证方式见：
 
 - [`docs/audio-talkback.md`](docs/audio-talkback.md)
+
+## GB28181 状态恢复
+
+SIP 注册、Call-ID/CSeq、本地端口、注册有效期和视频媒体目标都会持久化。
+App 被杀后重启会先心跳探活，能恢复就不重新 REGISTER；服务端资源已拆则自动重注册。
+
+- [`docs/gb28181-sip-state.md`](docs/gb28181-sip-state.md)
 
 ## 测试环境
 

@@ -44,6 +44,26 @@ class Gb28181Client(
 
     private val sipUser: String get() = config.username.ifBlank { config.deviceId }
 
+    private val stateStore = SipStateStore(context)
+    private val stateKey = targetId
+    private val fingerprint: String = listOf(
+        config.platformIp,
+        config.platformPort.toString(),
+        config.platformId,
+        config.sipDomain,
+        config.deviceId,
+        config.username,
+        config.transport.name,
+    ).joinToString("|")
+    private var restored: SipState? = null
+    private var expiresAt = 0L
+    private var restoredCallIdPending = false
+    private var restoredProbePending = false
+
+    private var activeMediaIp: String? = null
+    private var activeMediaPort = 0
+    private var activeMediaSsrc = 0
+
     private val running = AtomicBoolean(false)
     private var transport: SipTransport? = null
     private var localIp: String = "0.0.0.0"
@@ -75,16 +95,19 @@ class Gb28181Client(
         val thread = Thread({
             try {
                 localIp = findLocalIp()
-                val t = createTransport()
+                restored = stateStore.load(stateKey)?.takeIf { it.fingerprint == fingerprint }
+                val t = createTransport(restored?.localPort ?: 0)
                 transport = t
                 localPort = t.localPort
                 if (!running.get()) {
                     t.close()
                     return@Thread
                 }
+                restoreState()
                 onLog("GB28181 启动：$localIp:$localPort/${t.scheme} → ${config.platformIp}:${config.platformPort}")
                 t.start(::onIncoming)
-                report(TargetState.CONNECTING, "注册中")
+                restoreMedia()
+                report(TargetState.CONNECTING, if (registered) "恢复中" else "注册中")
                 lifecycleLoop(t)
             } catch (t: Throwable) {
                 Log.e(TAG, "start failed", t)
@@ -95,9 +118,40 @@ class Gb28181Client(
         lifecycle = thread
     }
 
-    private fun createTransport(): SipTransport = when (config.transport) {
-        GbTransport.UDP -> UdpSipTransport(config.platformIp, config.platformPort)
-        GbTransport.TCP -> TcpSipTransport(config.platformIp, config.platformPort)
+    private fun createTransport(preferredPort: Int = 0): SipTransport = when (config.transport) {
+        GbTransport.UDP -> UdpSipTransport(config.platformIp, config.platformPort, preferredPort)
+        GbTransport.TCP -> TcpSipTransport(config.platformIp, config.platformPort, preferredPort)
+    }
+
+    private fun restoreState() {
+        val s = restored ?: return
+        val now = System.currentTimeMillis()
+        val counters = SipRecovery.restoreCounters(cseq, sn, s)
+        cseq = counters.first
+        sn = counters.second
+        publicIp = s.publicIp
+        expiresAt = s.expiresAt
+        lastRegisterAt = s.lastRegisterAt
+        activeMediaIp = s.mediaDestIp
+        activeMediaPort = s.mediaDestPort
+        activeMediaSsrc = s.mediaSsrc
+        val plan = SipRecovery.plan(s, fingerprint, localIp, localPort, now)
+        if (plan.resumeRegistration) {
+            registered = true
+            registeredCallId = s.callId
+            if (plan.probeImmediately) lastKeepaliveAt = 0L
+            restoredProbePending = true
+            onLog(
+                "GB28181 恢复会话：$localIp:$localPort，" +
+                    "剩余 ${(s.expiresAt - now) / 1000}s (${plan.reason})"
+            )
+        } else {
+            registered = false
+            // 端口/IP 没变时，第一次重注册沿用旧 Call-ID，平台更容易接受绑定刷新
+            registeredCallId = s.callId?.takeIf { plan.reuseCallId }
+            restoredCallIdPending = plan.reuseCallId
+            onLog("GB28181 状态不可恢复（${plan.reason}），重新注册")
+        }
     }
 
     private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
@@ -126,6 +180,7 @@ class Gb28181Client(
         }
         if (!running.getAndSet(false)) return
         registered = false
+        runCatching { stateStore.clear(stateKey) }
         talkback?.stop()
         talkback = null
         media?.stop()
@@ -142,24 +197,29 @@ class Gb28181Client(
             try {
                 if (!t.isAlive()) {
                     runCatching { t.close() }
-                    val next = runCatching { createTransport() }.getOrNull()
+                    val next = runCatching { createTransport(localPort) }.getOrNull()
                     if (next == null) {
                         report(TargetState.RETRYING, "连接失败，5s 后重试")
                         Thread.sleep(5000)
                         continue
                     }
+                    val oldPort = localPort
                     t = next
                     transport = next
                     localPort = next.localPort
                     registered = false
+                    registeredCallId = registeredCallId?.takeIf {
+                        SipRecovery.canReuseCallIdOnReconnect(oldPort, localPort, it)
+                    }
+                    restoredCallIdPending = registeredCallId != null
+                    saveState()
                     onLog("GB28181 重连：$localIp:$localPort/${next.scheme}")
                     next.start(::onIncoming)
                 }
                 if (!registered) {
-                    if (register(t)) {
-                        registered = true
-                        lastRegisterAt = System.currentTimeMillis()
-                        lastKeepaliveAt = System.currentTimeMillis()
+                    val preferred = if (restoredCallIdPending) registeredCallId else null
+                    restoredCallIdPending = false
+                    if (register(t, preferred)) {
                         report(TargetState.STREAMING, "在线 ${config.deviceId}")
                     } else {
                         report(TargetState.RETRYING, "注册失败，5s 后重试")
@@ -167,12 +227,33 @@ class Gb28181Client(
                     }
                 } else {
                     val now = System.currentTimeMillis()
+                    if (SipRecovery.isExpiring(expiresAt, now)) {
+                        // 注册临期：刷新绑定
+                        registered = false
+                        restoredCallIdPending = registeredCallId != null
+                        clearMedia()
+                        saveState()
+                        continue
+                    }
                     if (now - lastKeepaliveAt >= config.heartbeatSec * 1000L) {
                         lastKeepaliveAt = now
-                        sendKeepalive(t)
-                    }
-                    if (now - lastRegisterAt >= 3000_000L) {
-                        registered = false
+                        if (sendKeepalive(t)) {
+                            if (restoredProbePending) {
+                                restoredProbePending = false
+                                onLog("GB28181 会话恢复成功（心跳 200）")
+                            }
+                            saveState()
+                            report(TargetState.STREAMING, "在线 ${config.deviceId}")
+                        } else {
+                            val outcome = SipRecovery.afterKeepalive(false, registeredCallId)
+                            registered = !outcome.markUnregistered
+                            restoredCallIdPending = outcome.reuseCallId
+                            lastKeepaliveAt = 0L
+                            if (outcome.clearMedia) clearMedia()
+                            saveState()
+                            onLog("GB28181 心跳失败，重新注册")
+                            report(TargetState.RETRYING, "心跳失败，重新注册")
+                        }
                     }
                     Thread.sleep(1000)
                 }
@@ -186,8 +267,8 @@ class Gb28181Client(
         }
     }
 
-    private fun register(t: SipTransport): Boolean {
-        val callId = "${Random.nextInt()}@$localIp"
+    private fun register(t: SipTransport, preferredCallId: String? = null): Boolean {
+        val callId = preferredCallId?.takeIf { it.isNotBlank() } ?: newCallId()
         fun attempt(auth: String?): SipMessage? {
             cseq++
             val req = buildRequest(
@@ -222,21 +303,19 @@ class Gb28181Client(
             val second = attempt(auth) ?: return false
             onLog("GB28181 REGISTER ${second.status}")
             if (second.status in 200..299) {
-                registered = true
-                registeredCallId = callId
+                onRegistered(callId)
             }
             return second.status in 200..299
         }
         onLog("GB28181 REGISTER ${first.status}")
         if (first.status in 200..299) {
-            registered = true
-            registeredCallId = callId
+            onRegistered(callId)
         }
         return first.status in 200..299
     }
 
     private fun unregister(t: SipTransport) {
-        val callId = registeredCallId ?: "${Random.nextInt()}@$localIp"
+        val callId = registeredCallId ?: newCallId()
         fun attempt(auth: String?): SipMessage? {
             cseq++
             val req = buildRequest(
@@ -287,9 +366,10 @@ class Gb28181Client(
         return null
     }
 
-    private fun sendKeepalive(t: SipTransport) {
+    private fun sendKeepalive(t: SipTransport): Boolean {
         cseq++
         sn++
+        val callId = newCallId()
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Notify><CmdType>Keepalive</CmdType><SN>$sn</SN>" +
             "<DeviceID>${config.deviceId}</DeviceID><Status>OK</Status></Notify>"
@@ -297,14 +377,82 @@ class Gb28181Client(
             "MESSAGE",
             "sip:${config.platformId}@${config.sipDomain}",
             config.platformId,
-            "${Random.nextInt()}@$localIp",
+            callId,
             cseq,
             body,
             "Application/MANSCDP+xml",
             null,
         )
         send(t, req)
+        val resp = awaitResponse(callId, 5000)
+        val ok = resp != null && resp.status in 200..299
+        if (!ok) onLog("GB28181 心跳失败 ${resp?.status ?: "超时"}")
+        return ok
     }
+
+    private fun restoreMedia() {
+        if (!SipRecovery.hasMedia(restored)) return
+        val ip = activeMediaIp ?: return
+        val port = activeMediaPort
+        if (ip.isBlank() || port <= 0) return
+        media?.stop()
+        val session = GbMediaSession(
+            config = config,
+            destIp = ip,
+            destPort = port,
+            ssrc = activeMediaSsrc,
+            hub = hub,
+            onLog = onLog,
+        )
+        media = session
+        activeMediaSsrc = session.ssrcOut
+        session.start()
+        saveState()
+        onLog("GB28181 恢复视频会话：$ip:$port ssrc=$activeMediaSsrc")
+    }
+
+    private fun clearMedia() {
+        media?.stop()
+        media = null
+        activeMediaIp = null
+        activeMediaPort = 0
+        activeMediaSsrc = 0
+    }
+
+    private fun onRegistered(callId: String) {
+        registered = true
+        registeredCallId = callId
+        val now = System.currentTimeMillis()
+        lastRegisterAt = now
+        lastKeepaliveAt = now
+        expiresAt = now + 3600_000L - SipRecovery.EXPIRY_GRACE_MS
+        saveState()
+    }
+
+    private fun saveState() {
+        stateStore.save(
+            stateKey,
+            SipState(
+                fingerprint = fingerprint,
+                localIp = localIp,
+                localPort = localPort,
+                registered = registered,
+                callId = registeredCallId,
+                cseq = cseq,
+                sn = sn,
+                publicIp = publicIp,
+                lastRegisterAt = lastRegisterAt,
+                lastKeepaliveAt = lastKeepaliveAt,
+                expiresAt = expiresAt,
+                mediaDestIp = activeMediaIp,
+                mediaDestPort = activeMediaPort,
+                mediaSsrc = activeMediaSsrc,
+            ),
+        )
+    }
+
+    private fun newCallId(): String =
+        "${Random.nextLong() and 0xFFFFFFFFL}@$localIp"
 
     private fun buildRequest(
         method: String,
@@ -369,8 +517,8 @@ class Gb28181Client(
                 sendResponse(t, msg, 200, "", null)
                 talkback?.stop()
                 talkback = null
-                media?.stop()
-                media = null
+                clearMedia()
+                saveState()
                 report(TargetState.STREAMING, "在线，平台停止点播/对讲")
             }
             "OPTIONS" -> sendResponse(t, msg, 200, "", null)
@@ -416,9 +564,13 @@ class Gb28181Client(
             onLog = onLog,
         )
         media = session
+        activeMediaIp = mediaIp
+        activeMediaPort = mediaPort
+        activeMediaSsrc = session.ssrcOut
         val answerSdp = buildSdp(session.localPort, ssrc)
         sendResponse(t, msg, 200, answerSdp, "application/sdp")
         session.start()
+        saveState()
         report(TargetState.STREAMING, "平台点播 ${mediaIp}:$mediaPort")
         onLog("GB28181 点播：$mediaIp:$mediaPort ssrc=$ssrc")
     }
@@ -542,7 +694,7 @@ class Gb28181Client(
             codec = codec,
             direction = "",
         )
-        val callId = "bcast${Random.nextInt()}@$localIp"
+        val callId = "bcast${Random.nextLong() and 0xFFFFFFFFL}@$localIp"
         cseq++
         val inviteCseq = cseq
         val invite = buildRequest(
@@ -637,7 +789,7 @@ class Gb28181Client(
             "MESSAGE",
             "sip:${config.platformId}@${config.sipDomain}",
             config.platformId,
-            "${Random.nextInt()}@$localIp",
+            newCallId(),
             cseq,
             body,
             "Application/MANSCDP+xml",
@@ -662,7 +814,7 @@ class Gb28181Client(
         val target = contactUri ?: fromUri ?: "sip:${config.platformId}@${config.sipDomain}"
         val toUser = uriUser(fromUri) ?: config.platformId
         cseq++
-        val callId = "${Random.nextInt()}@$localIp"
+        val callId = newCallId()
         val req = buildRequest(
             method = "MESSAGE",
             requestUri = target,

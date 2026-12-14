@@ -34,6 +34,7 @@ class GbMediaSession(
     private val mtu = config.rtpMtu.coerceIn(400, 1400)
     private val running = AtomicBoolean(false)
     private val ssrcInt = if (ssrc == 0) Random.nextInt() else ssrc
+    val ssrcOut: Int get() = ssrcInt
     private var seq = Random.nextInt(0x10000)
     private val audio = LinkedBlockingQueue<Pair<ByteArray, Long>>()
     private var lastVideoPts = 0L

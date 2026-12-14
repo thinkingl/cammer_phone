@@ -28,14 +28,26 @@ internal interface SipTransport {
 internal class UdpSipTransport(
     private val remoteIp: String,
     private val remotePort: Int,
+    preferredPort: Int = 0,
 ) : SipTransport {
     private val running = AtomicBoolean(true)
     private val socket = DatagramSocket(null)
 
     init {
         socket.reuseAddress = true
-        runCatching { socket.bind(InetSocketAddress(5060)) }
-            .onFailure { socket.bind(InetSocketAddress(0)) }
+        val candidates = buildList {
+            if (preferredPort > 0) add(preferredPort)
+            add(5060)
+            add(0)
+        }.distinct()
+        var bound = false
+        for (port in candidates) {
+            if (runCatching { socket.bind(InetSocketAddress(port)) }.isSuccess) {
+                bound = true
+                break
+            }
+        }
+        check(bound) { "UDP SIP bind failed" }
     }
 
     override val localPort: Int get() = socket.localPort
@@ -81,6 +93,7 @@ internal class UdpSipTransport(
 internal class TcpSipTransport(
     private val remoteIp: String,
     private val remotePort: Int,
+    preferredPort: Int = 0,
 ) : SipTransport {
     private val running = AtomicBoolean(true)
     private val socket = Socket()
@@ -95,6 +108,10 @@ internal class TcpSipTransport(
 
     init {
         socket.tcpNoDelay = true
+        val bindPort = if (preferredPort > 0) preferredPort else 5060
+        if (bindPort > 0) {
+            runCatching { socket.bind(InetSocketAddress(bindPort)) }
+        }
         socket.connect(InetSocketAddress(remoteIp, remotePort), 5000)
         localPort = socket.localPort
         input = socket.getInputStream()

@@ -494,6 +494,11 @@ class Gb28181Client(
         val targetId = Regex("<TargetID>(.*?)</TargetID>").find(msg.body)?.groupValues?.getOrNull(1)?.trim()
         val sn = Regex("<SN>(.*?)</SN>").find(msg.body)?.groupValues?.getOrNull(1)?.trim() ?: "$sn"
         Log.i(TAG, "Broadcast raw=${msg.body}")
+        Log.i(
+            TAG,
+            "Broadcast headers From=${msg.header("From")} To=${msg.header("To")} " +
+                "Contact=${msg.header("Contact")}",
+        )
         if (sourceId.isNullOrBlank()) {
             onLog("GB28181 语音广播缺少 SourceID")
             return
@@ -510,7 +515,7 @@ class Gb28181Client(
 
         val response = "<Response CmdType=\"Broadcast\" SN=\"$sn\">" +
             "<DeviceID>${config.deviceId}</DeviceID><Result>OK</Result></Response>"
-        sendBroadcastResponse(t, response)
+        sendBroadcastResponse(t, response, msg.header("From"), msg.header("Contact"))
 
         val codec = G711Law.ALAW
         val session = GbTalkbackSession(
@@ -547,7 +552,7 @@ class Gb28181Client(
             contentType = "application/sdp",
             auth = null,
         )
-        invite.setHeader("Subject", "$sourceId:${session.ssrc},${config.deviceId}:0")
+        invite.setHeader("Subject", "$sourceId:${session.ssrc.toUInt()},${config.deviceId}:0")
         Log.i(
             TAG,
             "Broadcast INVITE -> uri=${invite.requestUri} to=${invite.header("To")} " +
@@ -642,23 +647,44 @@ class Gb28181Client(
      * 语音广播应答：按 GB/T 28181-2022 A.2.6.11，To/Request-URI 用 SIP 域，
      * 不是平台 ID；否则平台会返回 404，后续 talk INVITE 不会完成。
      */
-    private fun sendBroadcastResponse(t: SipTransport, body: String) {
+    private fun sendBroadcastResponse(
+        t: SipTransport,
+        body: String,
+        fromHeader: String?,
+        contactHeader: String?,
+    ) {
+        val fromUri = parseSipUri(fromHeader)
+        val contactUri = parseSipUri(contactHeader)
+        // 应答发给广播消息的来源；优先 Contact，其次 From，最后回退到平台 ID
+        val target = contactUri ?: fromUri ?: "sip:${config.platformId}@${config.sipDomain}"
+        val toUser = uriUser(fromUri) ?: config.platformId
         cseq++
+        val callId = "${Random.nextInt()}@$localIp"
         val req = buildRequest(
             method = "MESSAGE",
-            requestUri = "sip:${config.sipDomain}@${config.sipDomain}",
-            toUser = config.sipDomain,
-            callId = "${Random.nextInt()}@$localIp",
+            requestUri = target,
+            toUser = toUser,
+            callId = callId,
             cseq = cseq,
             body = body,
             contentType = "Application/MANSCDP+xml",
             auth = null,
         )
-        pendingBroadcastAckCallId = req.header("Call-ID")
-        onLog("GB28181 广播应答 -> ${req.requestUri} (${req.header("To")})")
-        Log.i(TAG, "Broadcast response -> uri=${req.requestUri} to=${req.header("To")} body=$body")
+        pendingBroadcastAckCallId = callId
+        onLog("GB28181 广播应答 -> $target (To <sip:$toUser@${config.sipDomain}>)")
+        Log.i(TAG, "Broadcast response -> uri=$target to=$toUser body=$body")
         send(t, req)
     }
+
+    private fun parseSipUri(value: String?): String? {
+        val text = value ?: return null
+        val match = Regex("<(sip:[^>]+)>").find(text)
+            ?: Regex("(sip:[^;\\s>]+)").find(text)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    private fun uriUser(uri: String?): String? =
+        uri?.removePrefix("sip:")?.substringBefore("@")?.takeIf { it.isNotBlank() }
 
     private fun sendCatalog(t: SipTransport, querySn: String) {
         val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())

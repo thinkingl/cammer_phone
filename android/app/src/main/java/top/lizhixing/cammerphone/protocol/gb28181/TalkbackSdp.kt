@@ -94,5 +94,5 @@ fun buildTalkbackAnswer(
     append("m=audio $mediaPort RTP/AVP ${codec.payloadType}\r\n")
     append("a=rtpmap:${codec.payloadType} ${codec.sdpName}/8000\r\n")
     if (direction.isNotBlank()) append(direction)
-    append("y=$ssrc\r\n")
+    append("y=${ssrc.toUInt()}\r\n")
 }

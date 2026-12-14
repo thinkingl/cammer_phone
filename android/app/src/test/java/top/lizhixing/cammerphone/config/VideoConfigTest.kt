@@ -1,5 +1,6 @@
 package top.lizhixing.cammerphone.config
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,6 +62,14 @@ class VideoConfigTest {
         for (next in encoderChanges) {
             assertTrue("must restart: $next", base.requiresEncoderRestart(next))
         }
+    }
+
+    @Test
+    fun `auto fps uses max camera rate label and requires encoder rebuild`() {
+        val auto = base.copy(fps = VideoConfig.FPS_AUTO)
+        assertEquals("Auto", auto.fpsLabel)
+        assertEquals("1280x720@Auto 1500kbps", auto.label)
+        assertTrue(base.requiresEncoderRestart(auto))
     }
 
     @Test

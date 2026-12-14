@@ -15,6 +15,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Handler
 import android.view.OrientationEventListener
+import android.view.WindowManager
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
@@ -69,6 +70,8 @@ class Camera2VideoSource(
     private var cameraId: String? = null
     private var sensorOrientation = 0
     private var cameraSize: Size? = null
+    private var encoderFps = if (config.fps > 0) config.fps else 30
+    private var activeFpsRange: Range<Int>? = null
     private var rotation = 0
     private var outputPortrait = false
     private var frontCamera = false
@@ -152,6 +155,8 @@ class Camera2VideoSource(
             val chars = manager.getCameraCharacteristics(id)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             runCatching { orientationLatch.await(800, TimeUnit.MILLISECONDS) }
+            activeFpsRange = chooseFpsRange()
+            encoderFps = resolveEncoderFps(activeFpsRange)
             val resolvable = H264Encoder.resolveSize(config.width, config.height)
             val targetW = resolvable.first
             val targetH = resolvable.second
@@ -175,11 +180,16 @@ class Camera2VideoSource(
             // 输出方向由最终旋转角决定：θ%180==90 时内容是竖版。
             rotation = desiredRotation(wantFront)
             outputPortrait = desiredPortrait(rotation)
+            logOrientation(rotation, targetW, targetH)
             // 输出分辨率严格使用配置值，不跟随设备方向自动交换宽高。
             dstWidth = targetW
             dstHeight = targetH
             publishGeometry(size)
-            onLog("相机 $id ${size.width}x${size.height} 旋转 $rotation° -> ${dstWidth}x${dstHeight}")
+            onLog(
+                "相机 $id ${size.width}x${size.height} 旋转 $rotation° " +
+                    "帧率${if (config.fps == VideoConfig.FPS_AUTO) "Auto" else config.fps.toString()}" +
+                    "(${encoderFps}fps) -> ${dstWidth}x${dstHeight}"
+            )
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -325,6 +335,9 @@ class Camera2VideoSource(
             dstHeight = resolvable.second
             rotation = desiredRotation(frontCamera)
             outputPortrait = desiredPortrait(rotation)
+            activeFpsRange = chooseFpsRange()
+            encoderFps = resolveEncoderFps(activeFpsRange)
+            logOrientation(rotation, dstWidth, dstHeight)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val size = chooseSize(map, dstWidth, dstHeight) ?: cameraSize ?: return@post
             cameraSize = size
@@ -376,22 +389,24 @@ class Camera2VideoSource(
      * 而不是继续沿用设备本身的横竖方向。
      */
     private fun desiredPortrait(rotationDeg: Int): Boolean =
-        if (config.rotation >= 0) {
-            config.rotation % 180 != 0
-        } else {
-            rotationDeg % 180 == 90
-        }
+        VideoRotation.isPortrait(rotationDeg)
 
     private fun desiredRotation(wantFront: Boolean): Int {
-        // 前摄标准公式 (sensor + device) 通常配合“水平镜像”使用；
-        // 关闭镜像时，等价于把方向取反，改用 (sensor - device)，否则横屏会倒。
-        val frontMirror = config.mirrorFor(wantFront)
-        val raw = if (wantFront && frontMirror) {
-            (sensorOrientation + deviceRotation) % 360
+        val display = displayRotationDegrees()
+        return if (wantFront) {
+            VideoRotation.front(
+                sensorOrientation = sensorOrientation,
+                displayRotation = display,
+                mirror = config.mirrorFor(true),
+                offset = config.offsetFor(true),
+            )
         } else {
-            (sensorOrientation - deviceRotation + 360) % 360
+            VideoRotation.rear(
+                sensorOrientation = sensorOrientation,
+                displayRotation = display,
+                offset = config.offsetFor(false),
+            )
         }
-        return (raw + config.offsetFor(wantFront)) % 360
     }
 
     private fun contentAspect(size: Size, portrait: Boolean): Float =
@@ -412,7 +427,7 @@ class Camera2VideoSource(
             val enc = H264Encoder(
                 width = dstWidth,
                 height = dstHeight,
-                fps = config.fps,
+                fps = encoderFps,
                 bitrateKbps = config.bitrateKbps,
                 keyFrameIntervalSec = config.keyFrameIntervalSec,
                 ptsClock = ptsClock,
@@ -492,7 +507,7 @@ class Camera2VideoSource(
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-                chooseFpsRange()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                activeFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             }
             s.setRepeatingRequest(builder.build(), null, handler)
             onLog("推流管线已启动")
@@ -509,6 +524,15 @@ class Camera2VideoSource(
             return null
         }
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
+
+        if (config.fps == VideoConfig.FPS_AUTO) {
+            val maxUpper = ranges.maxOfOrNull { it.upper } ?: return null
+            val fixed = ranges.firstOrNull { it.lower == maxUpper && it.upper == maxUpper }
+            val chosen = fixed ?: ranges.filter { it.upper == maxUpper }
+                .minByOrNull { it.upper - it.lower }
+            Log.i(TAG, "fps target=Auto -> ${chosen?.lower}-${chosen?.upper} (max $maxUpper)")
+            return chosen
+        }
 
         // 1. 优先精确的固定帧率，例如 30,30
         ranges.firstOrNull { it.lower == config.fps && it.upper == config.fps }?.let {
@@ -538,6 +562,40 @@ class Camera2VideoSource(
                 (chosen?.let { "${it.lower}-${it.upper} (variable)" } ?: "none"),
         )
         return chosen
+    }
+
+    private fun resolveEncoderFps(range: Range<Int>?): Int =
+        if (config.fps == VideoConfig.FPS_AUTO) (range?.upper ?: 30) else config.fps
+
+    private fun displayRotationDegrees(): Int {
+        val display = runCatching {
+            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
+        }.getOrNull() ?: return 0
+        return when (display.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    private fun naturalLandscape(): Boolean {
+        val display = runCatching {
+            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
+        }.getOrNull() ?: return false
+        val mode = runCatching { display.mode }.getOrNull() ?: return false
+        return mode.physicalWidth > mode.physicalHeight
+    }
+
+    private fun logOrientation(rotationDeg: Int, dstW: Int, dstH: Int) {
+        val front = config.facing == CameraFacing.FRONT
+        Log.i(
+            TAG,
+            "orientation sensor=$sensorOrientation device=$deviceRotation " +
+                "display=${displayRotationDegrees()} naturalLandscape=${naturalLandscape()} " +
+                "manual=${config.rotationFor(front)} offset=${config.offsetFor(front)} " +
+                "mirror=${config.mirrorFor(front)} -> $rotationDeg (out ${dstW}x$dstH)",
+        )
     }
 
     private fun chooseSize(map: StreamConfigurationMap?, w: Int, h: Int): Size? {

@@ -86,6 +86,7 @@ GB28181 点播：172.16.240.76:30654 ssrc=4004
 
 | 场景 | 实际帧率 | 发送码率 | App CPU | 温度 |
 |---|---|---|---|---|
+| **720p Auto / 1500kbps（默认）** | **30fps** | ~0.7–1.6Mbps | 10–11% | 40°C 左右 |
 | 720p25 / 1500kbps | 24fps | ~1.1–1.6Mbps | 7–10% | 37–46°C |
 | 1080p25 / 1500kbps | 24fps | ~1.5Mbps | 低 | 46°C 左右 |
 | 4K25 / 1500kbps | 24fps | ~2.0Mbps | 低 | 49°C 左右 |
@@ -94,7 +95,8 @@ GB28181 点播：172.16.240.76:30654 ssrc=4004
 结论：
 
 - 平板性能远高于手机，4K30 + 12Mbps 可以稳定跑到 29fps；
-- 25fps 仍然回退到原生 24fps（相机没有 25fps 固定模式）；
+- **默认 Auto 会直接使用摄像头最高固定档位 30fps**；
+- 手动选 25fps 仍会回退到原生 24fps（相机没有 25fps 固定模式）；
 - 30fps 使用原生 `30,30`，可以接近满帧；
 - 运行中切换 720p → 1080p → 4K、25fps → 30fps、1500 → 12000kbps，
   都没有重新注册 GB28181，也没有重连 RTSP。
@@ -119,7 +121,44 @@ requires ... RECORD_AUDIO and the app must be in the eligible state
 
 修复后平板可以正常启动推流，GB28181 注册和 RTSP 推流都正常。
 
-## 6. 观察
+## 6. 平板方向适配修复
+
+平板的 `sensorOrientation` 是 90，横屏时：
+
+```text
+display rotation = 90
+OrientationEventListener device = 0（平板横放时可能仍报 0）
+手工校准 backOffset = 90
+```
+
+旧算法用 `sensorOrientation - deviceRotation + offset`：
+
+```text
+90 - 0 + 90 = 180°   ← 画面被多转了 180°
+```
+
+新算法改用 Camera2 标准公式，以 **display rotation** 为准：
+
+```text
+90 - 90 + 90 = 90°   ← 与手工校准一致
+```
+
+手机竖屏：
+
+```text
+sensor 90 - display 0 + 0 = 90°   ← 与原来一致
+```
+
+因此：
+
+- 手机竖屏方向不变；
+- 横屏平板自动得到正确的 90°；
+- 用户已有的 `backOffset=90` 手工校准继续有效；
+- 旋转平板时 display rotation 变化，画面仍按标准公式更新。
+
+纯逻辑测试在 `VideoRotationTest`。
+
+## 7. 观察
 
 - App 在横屏平板上仍按手机竖屏布局显示，居中成一条竖屏窗口；
   功能正常，但后续可以针对平板做自适应双栏布局。

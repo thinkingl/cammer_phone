@@ -74,7 +74,7 @@ class H264Encoder(
         surface = c.createInputSurface()
         c.start()
         thread = Thread({ drainLoop() }, "h264-encoder").apply { start() }
-        Log.i(TAG, "started ${width}x$height@$fps ${bitrateKbps}kbps")
+        Log.i(TAG, "started ${width}x$height@$fps ${bitrateKbps}kbps gop=${keyFrameIntervalSec}s")
     }
 
     private fun createCodec(): MediaCodec {

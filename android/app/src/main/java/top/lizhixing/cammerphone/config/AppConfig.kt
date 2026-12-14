@@ -40,9 +40,10 @@ enum class FillMode(val label: String) {
 data class VideoConfig(
     val width: Int = 1280,
     val height: Int = 720,
-    val fps: Int = 25,
+    /** 0 = Auto，使用摄像头最高采集帧率 */
+    val fps: Int = FPS_AUTO,
     val bitrateKbps: Int = 1500,
-    val keyFrameIntervalSec: Int = 1,
+    val keyFrameIntervalSec: Int = 3,
     val facing: CameraFacing = CameraFacing.BACK,
     /** -1 = 自动（重力/设备方向）；0/90/180/270 = 手动覆盖 */
     val rotation: Int = -1,
@@ -69,7 +70,8 @@ data class VideoConfig(
     fun withOffsetFor(front: Boolean, value: Int): VideoConfig =
         if (front) copy(frontOffset = value) else copy(backOffset = value)
 
-    val label: String get() = "${width}x${height}@${fps} ${bitrateKbps}kbps"
+    val fpsLabel: String get() = if (fps == FPS_AUTO) "Auto" else "${fps}fps"
+    val label: String get() = "${width}x${height}@${fpsLabel} ${bitrateKbps}kbps"
 
     /**
      * 只有编码参数变化才需要重建编码器/推流管线。
@@ -89,6 +91,11 @@ data class VideoConfig(
             fps == next.fps &&
             keyFrameIntervalSec == next.keyFrameIntervalSec &&
             bitrateKbps != next.bitrateKbps
+
+    companion object {
+        /** Auto 帧率：由 Camera2 可用范围解析为摄像头最高采集帧率。 */
+        const val FPS_AUTO = 0
+    }
 }
 
 data class OsdConfig(
@@ -292,9 +299,9 @@ object ConfigCodec {
                 video = VideoConfig(
                     width = v?.optInt("width", 1280) ?: 1280,
                     height = v?.optInt("height", 720) ?: 720,
-                    fps = v?.optInt("fps", 25) ?: 25,
+                    fps = v?.optInt("fps", VideoConfig.FPS_AUTO) ?: VideoConfig.FPS_AUTO,
                     bitrateKbps = v?.optInt("bitrateKbps", 1500) ?: 1500,
-                    keyFrameIntervalSec = v?.optInt("keyFrameIntervalSec", 1) ?: 1,
+                    keyFrameIntervalSec = v?.optInt("keyFrameIntervalSec", 3) ?: 3,
                     facing = runCatching { CameraFacing.valueOf(v?.optString("facing", "BACK") ?: "BACK") }
                         .getOrDefault(CameraFacing.BACK),
                     rotation = v?.optInt("rotation", -1) ?: -1,

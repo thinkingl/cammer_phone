@@ -81,6 +81,7 @@ import top.lizhixing.cammerphone.config.GbConfig
 import top.lizhixing.cammerphone.config.GbTransport
 import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.TargetProtocol
+import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.OsdText
 import top.lizhixing.cammerphone.media.VideoGeometry
 import top.lizhixing.cammerphone.stream.StreamState
@@ -1160,8 +1161,13 @@ private fun ParamsTab(
                     onConfigChange(config.copy(video = v.copy(width = w, height = h)))
                 }
             }
-            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "24fps", "25fps", "30fps"), Modifier.weight(1f), true) {
-                onConfigChange(config.copy(video = v.copy(fps = it.removeSuffix("fps").toInt())))
+            ChoiceDropdown(
+                "帧率", v.fpsLabel,
+                listOf("Auto", "15fps", "20fps", "24fps", "25fps", "30fps"),
+                Modifier.weight(1f), true,
+            ) {
+                val next = if (it == "Auto") VideoConfig.FPS_AUTO else it.removeSuffix("fps").toInt()
+                onConfigChange(config.copy(video = v.copy(fps = next)))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1175,7 +1181,7 @@ private fun ParamsTab(
             ) {
                 onConfigChange(config.copy(video = v.copy(bitrateKbps = it.removeSuffix("kbps").toInt())))
             }
-            ChoiceDropdown("关键帧", "${v.keyFrameIntervalSec}s", listOf("1s", "2s"), Modifier.weight(1f), true) {
+            ChoiceDropdown("关键帧", "${v.keyFrameIntervalSec}s", listOf("1s", "2s", "3s", "5s"), Modifier.weight(1f), true) {
                 onConfigChange(config.copy(video = v.copy(keyFrameIntervalSec = it.removeSuffix("s").toInt())))
             }
         }

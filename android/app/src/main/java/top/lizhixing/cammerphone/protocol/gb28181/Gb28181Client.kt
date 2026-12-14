@@ -513,7 +513,10 @@ class Gb28181Client(
             return
         }
 
-        val response = "<Response CmdType=\"Broadcast\" SN=\"$sn\">" +
+        // 该平台按 MANSCDP 元素形式解析 Broadcast 应答；
+        // 用属性形式 CmdType/SN 会被平台回 404 Not Found。
+        val response = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
+            "<Response><CmdType>Broadcast</CmdType><SN>$sn</SN>" +
             "<DeviceID>${config.deviceId}</DeviceID><Result>OK</Result></Response>"
         sendBroadcastResponse(t, response, msg.header("From"), msg.header("Contact"))
 

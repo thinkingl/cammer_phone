@@ -262,7 +262,9 @@ class Gb28181Client(
             msg.header("Via")?.let { via ->
                 Regex("received=([^;\\s]+)").find(via)?.groupValues?.getOrNull(1)?.let { publicIp = it }
             }
-            if (msg.status > 0 && msg.header("Call-ID") == callId) return msg
+            // 跳过 100 Trying 等临时响应，等最终 2xx/4xx/5xx
+            if (msg.status in 100..199) continue
+            if (msg.status >= 200 && msg.header("Call-ID") == callId) return msg
         }
         return null
     }
@@ -522,7 +524,7 @@ class Gb28181Client(
         )
         invite.setHeader("Subject", "$sourceId:${session.ssrc},${config.deviceId}:0")
         send(t, invite)
-        val resp = awaitResponse(callId, 5000)
+        val resp = awaitResponse(callId, 10000)
         if (resp == null || resp.status !in 200..299) {
             onLog("GB28181 语音广播 INVITE 失败 ${resp?.status}")
             session.stop()

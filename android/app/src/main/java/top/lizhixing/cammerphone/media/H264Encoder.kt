@@ -29,6 +29,17 @@ class H264Encoder(
                 .firstOrNull { it.isEncoder && it.supportedTypes.contains(MIME) } ?: return width to height
             val caps = runCatching { info.getCapabilitiesForType(MIME).videoCapabilities }.getOrNull()
                 ?: return width to height
+            runCatching {
+                Log.i(
+                    TAG,
+                    "AVC caps widths=${caps.supportedWidths} heights=${caps.supportedHeights} " +
+                        "fps=${caps.supportedFrameRates} bitrate=${caps.bitrateRange} " +
+                        "align=${caps.widthAlignment}x${caps.heightAlignment}",
+                )
+                for ((w, h) in listOf(3840 to 2160, 2560 to 1440, 1920 to 1080, 1280 to 720)) {
+                    Log.i(TAG, "AVC support ${w}x$h = ${caps.isSizeSupported(w, h)}")
+                }
+            }
             if (caps.isSizeSupported(width, height)) return width to height
             val candidates = listOf(
                 3840 to 2160, 2560 to 1440, 1920 to 1080, 1280 to 720,

@@ -149,6 +149,13 @@ class Camera2VideoSource(
                 onLog("编码器不支持 ${config.width}x${config.height}，使用 ${targetW}x${targetH}")
             }
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            runCatching {
+                val sizes = map?.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+                    ?.sortedByDescending { it.width.toLong() * it.height }
+                    ?.take(20)
+                    ?.joinToString { "${it.width}x${it.height}" }
+                Log.i(TAG, "camera sizes=$sizes")
+            }
             val size = chooseSize(map, targetW, targetH)
                 ?: run {
                     onError("摄像头不支持 ${config.width}x${config.height}")

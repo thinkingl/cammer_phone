@@ -135,6 +135,12 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
 
+## 性能实测
+
+当前手机硬编/绘图/摄像头输出上限和 720p、1080p 实测数据：
+
+- [`docs/performance.md`](docs/performance.md)
+
 ## OSD 字幕
 
 两行字幕、GL 纹理叠加、预览/推流一致、实时修改不重启推流的实现和测试：

@@ -499,7 +499,7 @@ class Gb28181Client(
 
         val response = "<Response CmdType=\"Broadcast\" SN=\"$sn\">" +
             "<DeviceID>${config.deviceId}</DeviceID><Result>OK</Result></Response>"
-        sendXml(response)
+        sendBroadcastResponse(t, response)
 
         val codec = G711Law.ALAW
         val session = GbTalkbackSession(
@@ -612,6 +612,26 @@ class Gb28181Client(
             "Application/MANSCDP+xml",
             null,
         )
+        send(t, req)
+    }
+
+    /**
+     * 语音广播应答：按 GB/T 28181-2022 A.2.6.11，To/Request-URI 用 SIP 域，
+     * 不是平台 ID；否则平台会返回 404，后续 talk INVITE 不会完成。
+     */
+    private fun sendBroadcastResponse(t: SipTransport, body: String) {
+        cseq++
+        val req = buildRequest(
+            method = "MESSAGE",
+            requestUri = "sip:${config.sipDomain}@${config.sipDomain}",
+            toUser = config.sipDomain,
+            callId = "${Random.nextInt()}@$localIp",
+            cseq = cseq,
+            body = body,
+            contentType = "Application/MANSCDP+xml",
+            auth = null,
+        )
+        Log.i(TAG, "Broadcast response -> uri=${req.requestUri} to=${req.header("To")} body=$body")
         send(t, req)
     }
 

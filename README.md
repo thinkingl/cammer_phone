@@ -17,8 +17,9 @@ cammer_phone/
 
 ## 当前能力
 
-- 前置 / 后置摄像头切换，720p / 1080p / 540p / 480p 可选
+- 前置 / 后置摄像头切换，720p / 1080p / 4K / 540p / 480p / 自定义分辨率可选
 - H.264 硬件编码（MediaCodec Surface 输入），帧率、码率、关键帧间隔可配
+- 运行中修改分辨率/帧率/GOP 只重建编码器和 GL 输出，相机与 RTSP/GB28181 会话保持，不重新推流/注册；只改码率直接运行时生效
 - 麦克风采集 + AAC-LC 编码（16k / 32k / 44.1k，单/双声道），随 RTSP/GB28181 上行
 - GB28181 语音对讲：G.711 PCMA/PCMU 播放平台音频，麦克风 G.711 上行
 - 支持平台 direct audio-only INVITE 和 Broadcast 通知 + 设备 INVITE 两种对讲流程
@@ -137,7 +138,7 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 ## 性能实测
 
-当前手机硬编/绘图/摄像头输出上限和 720p、1080p 实测数据：
+当前手机硬编/绘图/摄像头输出上限，以及 720p、1080p、4K 实测和运行中切换分辨率的数据：
 
 - [`docs/performance.md`](docs/performance.md)
 

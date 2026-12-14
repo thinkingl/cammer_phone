@@ -62,4 +62,13 @@ class VideoConfigTest {
             assertTrue("must restart: $next", base.requiresEncoderRestart(next))
         }
     }
+
+    @Test
+    fun `bitrate-only change can be applied without rebuilding encoder`() {
+        val next = base.copy(bitrateKbps = 12_000)
+        assertTrue(base.onlyBitrateChanged(next))
+        assertFalse(base.onlyBitrateChanged(base.copy(width = 1920, height = 1080)))
+        assertFalse(base.onlyBitrateChanged(base.copy(fps = 30)))
+        assertFalse(base.onlyBitrateChanged(base))
+    }
 }

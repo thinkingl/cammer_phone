@@ -1149,7 +1149,7 @@ private fun ParamsTab(
             ChoiceDropdown(
                 "分辨率", "${v.width}x${v.height}",
                 listOf("3840x2160", "1920x1080", "1280x720", "960x540", "640x480", "640x360", "自定义…"),
-                Modifier.weight(1f), !running,
+                Modifier.weight(1f), true,
             ) { text ->
                 if (text == "自定义…") {
                     customW = v.width.toString()
@@ -1160,30 +1160,33 @@ private fun ParamsTab(
                     onConfigChange(config.copy(video = v.copy(width = w, height = h)))
                 }
             }
-            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "25fps", "30fps"), Modifier.weight(1f), !running) {
+            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "25fps", "30fps"), Modifier.weight(1f), true) {
                 onConfigChange(config.copy(video = v.copy(fps = it.removeSuffix("fps").toInt())))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceDropdown(
                 "视频码率", "${v.bitrateKbps}kbps",
-                listOf("1000kbps", "1500kbps", "2000kbps", "3000kbps", "4000kbps"),
-                Modifier.weight(1f), !running,
+                listOf(
+                    "1000kbps", "1500kbps", "2000kbps", "3000kbps", "4000kbps",
+                    "6000kbps", "8000kbps", "12000kbps", "16000kbps", "20000kbps",
+                ),
+                Modifier.weight(1f), true,
             ) {
                 onConfigChange(config.copy(video = v.copy(bitrateKbps = it.removeSuffix("kbps").toInt())))
             }
-            ChoiceDropdown("关键帧", "${v.keyFrameIntervalSec}s", listOf("1s", "2s"), Modifier.weight(1f), !running) {
+            ChoiceDropdown("关键帧", "${v.keyFrameIntervalSec}s", listOf("1s", "2s"), Modifier.weight(1f), true) {
                 onConfigChange(config.copy(video = v.copy(keyFrameIntervalSec = it.removeSuffix("s").toInt())))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceDropdown("摄像头", v.facing.label, listOf("后置", "前置"), Modifier.weight(1f), !running) {
+            ChoiceDropdown("摄像头", v.facing.label, listOf("后置", "前置"), Modifier.weight(1f), true) {
                 onConfigChange(config.copy(video = v.copy(facing = if (it == "前置") CameraFacing.FRONT else CameraFacing.BACK)))
             }
             ChoiceDropdown(
                 "画面旋转（自动偏移）", if (v.offsetFor(v.facing == CameraFacing.FRONT) == 0) "自动" else "自动 + ${v.offsetFor(v.facing == CameraFacing.FRONT)}°",
                 listOf("自动", "自动 + 90°", "自动 + 180°", "自动 + 270°"),
-                Modifier.weight(1f), !running,
+                Modifier.weight(1f), true,
             ) {
                 val next = when (it) {
                     "自动 + 90°" -> 90
@@ -1200,7 +1203,7 @@ private fun ParamsTab(
                 v.fillMode.label,
                 FillMode.entries.map { it.label },
                 Modifier.weight(1f),
-                !running,
+                true,
             ) { text ->
                 val mode = FillMode.entries.first { it.label == text }
                 onConfigChange(config.copy(video = v.copy(fillMode = mode)))
@@ -1209,7 +1212,7 @@ private fun ParamsTab(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("画面镜像（左右翻转）", modifier = Modifier.weight(1f))
-            Switch(checked = v.mirrorFor(v.facing == CameraFacing.FRONT), enabled = !running, onCheckedChange = { onConfigChange(config.copy(video = v.withMirrorFor(v.facing == CameraFacing.FRONT, it))) })
+            Switch(checked = v.mirrorFor(v.facing == CameraFacing.FRONT), enabled = true, onCheckedChange = { onConfigChange(config.copy(video = v.withMirrorFor(v.facing == CameraFacing.FRONT, it))) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("采集音频", modifier = Modifier.weight(1f))
@@ -1247,7 +1250,11 @@ private fun ParamsTab(
             TextButton(onClick = { showOsd = true }) { Text("设置") }
         }
         if (running) {
-            Text("编码参数在推流中不可修改，停止后生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "分辨率/帧率/码率/画面方向实时生效，不重启推流；音频参数需停止后修改",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Spacer(Modifier.weight(1f))
     }

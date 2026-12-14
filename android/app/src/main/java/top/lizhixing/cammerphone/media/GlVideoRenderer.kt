@@ -302,6 +302,12 @@ class GlVideoRenderer(
      * 避免通过纹理坐标缩放时不同 ROM 的 texture transform 造成拉伸。
      */
 
+    /** 同步释放：分辨率重配时必须等旧 GL 线程退出，避免旧编码器 Surface 被提前释放。 */
+    fun releaseBlocking(timeoutMs: Long = 3000) {
+        release()
+        runCatching { thread.join(timeoutMs) }
+    }
+
     fun release() {
         if (!started.get()) return
         handler?.post {

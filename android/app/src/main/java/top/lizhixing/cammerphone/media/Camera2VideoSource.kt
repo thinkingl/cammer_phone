@@ -56,6 +56,11 @@ class Camera2VideoSource(
     private var session: CameraCaptureSession? = null
     private var encoder: H264Encoder? = null
     private var renderer: GlVideoRenderer? = null
+    /** 整个推流生命周期共享；切换分辨率重建编码器时视频 PTS 连续。 */
+    private val ptsClock = PtsClock()
+    /** 启动过程中收到编码参数修改时，等首条管线建好后再应用。 */
+    @Volatile
+    private var pendingVideo: VideoConfig? = null
     private var cameraId: String? = null
     private var sensorOrientation = 0
     private var cameraSize: Size? = null
@@ -260,6 +265,77 @@ class Camera2VideoSource(
     }
 
     /**
+     * 运行中修改编码参数（分辨率/帧率/码率/GOP）：只重建编码器和 GL 输出，
+     * 相机设备、预览和 RTSP/GB28181 会话保持不动，不重新推流/注册。
+     */
+    fun reconfigureEncoder(video: VideoConfig) {
+        if (!running.get()) return
+        handler?.post {
+            if (!running.get()) return@post
+            val old = config
+            config = video
+            // 首次打开的相机/管线还没就绪：先记下来，onReady 后再应用。
+            if (encoder == null || renderer == null) {
+                pendingVideo = video
+                return@post
+            }
+            pendingVideo = null
+            if (!old.requiresEncoderRestart(video)) {
+                applyOrientation()
+                return@post
+            }
+            val onlyBitrate = old.onlyBitrateChanged(video)
+            if (onlyBitrate) {
+                encoder?.setBitrate(video.bitrateKbps)
+                onLog("编码码率 ${video.bitrateKbps}kbps（推流不中断）")
+                return@post
+            }
+            val facingChanged = old.facing != video.facing
+            onLog(
+                "切换编码 ${video.width}x${video.height}@${video.fps} " +
+                    "${video.bitrateKbps}kbps（推流不中断）",
+            )
+            teardownPipeline()
+            if (facingChanged) {
+                runCatching { device?.close() }
+                device = null
+                opened = false
+                openCamera(reusePipeline = false)
+                return@post
+            }
+            val id = cameraId ?: return@post
+            val chars = manager.getCameraCharacteristics(id)
+            val resolvable = H264Encoder.resolveSize(video.width, video.height)
+            if (resolvable.first != video.width || resolvable.second != video.height) {
+                onLog("编码器不支持 ${video.width}x${video.height}，使用 ${resolvable.first}x${resolvable.second}")
+            }
+            dstWidth = resolvable.first
+            dstHeight = resolvable.second
+            rotation = desiredRotation(frontCamera)
+            outputPortrait = desiredPortrait(rotation)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val size = chooseSize(map, dstWidth, dstHeight) ?: cameraSize ?: return@post
+            cameraSize = size
+            publishGeometry(size)
+            onLog("采集 ${size.width}x${size.height} -> 编码 ${dstWidth}x${dstHeight}")
+            setupPipeline()
+        }
+    }
+
+    /** 关闭采集会话和旧编码/GL 管线，但保持相机设备和推流连接。 */
+    private fun teardownPipeline() {
+        runCatching { session?.stopRepeating() }
+        runCatching { session?.close() }
+        session = null
+        renderer?.releaseBlocking()
+        renderer = null
+        runCatching { inputSurface?.release() }
+        inputSurface = null
+        encoder?.stop()
+        encoder = null
+    }
+
+    /**
      * 旋转手机 / 改校准角度 / 改填充方式后调用。
      * 编码器、编码参数、RTSP/GB28181 连接全部保持不动，只更新 GL 变换和 viewport。
      */
@@ -327,6 +403,7 @@ class Camera2VideoSource(
                 fps = config.fps,
                 bitrateKbps = config.bitrateKbps,
                 keyFrameIntervalSec = config.keyFrameIntervalSec,
+                ptsClock = ptsClock,
                 onConfig = { hub.videoConfig = it },
                 onFrame = { hub.publish(it) },
                 onError = onError,
@@ -347,7 +424,13 @@ class Camera2VideoSource(
                 imageAspect = contentAspect(cameraSize!!, outputPortrait),
                 onReady = { _: SurfaceTexture, surface: Surface ->
                     inputSurface = surface
-                    handler?.post { createSession(surface) }
+                    handler?.post {
+                        createSession(surface)
+                        pendingVideo?.let { pending ->
+                            pendingVideo = null
+                            reconfigureEncoder(pending)
+                        }
+                    }
                 },
                 onError = onError,
                 osdEnabled = osdEnabled,
@@ -444,6 +527,7 @@ class Camera2VideoSource(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        pendingVideo = null
         runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         session = null

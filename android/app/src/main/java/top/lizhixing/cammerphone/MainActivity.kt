@@ -99,10 +99,15 @@ class MainActivity : ComponentActivity() {
 
         fun persist(newConfig: AppConfig) {
             val oldOsd = config.osd
+            val oldVideo = config.video
             config = newConfig
             store.save(newConfig)
             if (newConfig.osd != oldOsd && (state.running || state.starting)) {
                 engine.updateOsd(newConfig.osd)
+            }
+            // 视频参数（分辨率/帧率/码率/GOP/画面几何）运行中实时应用，不重启推流
+            if (newConfig.video != oldVideo && (state.running || state.starting)) {
+                engine.updateVideoTransform(newConfig.video)
             }
         }
 
@@ -154,9 +159,6 @@ class MainActivity : ComponentActivity() {
             }
             val updated = config.copy(video = config.video.copy(facing = next))
             persist(updated)
-            if (state.running || state.starting) {
-                engine.updateVideoTransform(updated.video)
-            }
         }
 
         MainScreen(
@@ -176,18 +178,15 @@ class MainActivity : ComponentActivity() {
                 val current = config.video.offsetFor(front)
                 val updated = config.copy(video = config.video.withOffsetFor(front, (current + 90) % 360))
                 persist(updated)
-                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onToggleMirror = {
                 val front = config.video.facing == CameraFacing.FRONT
                 val updated = config.copy(video = config.video.withMirrorFor(front, !config.video.mirrorFor(front)))
                 persist(updated)
-                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onCycleFillMode = {
                 val updated = config.copy(video = config.video.copy(fillMode = config.video.fillMode.next))
                 persist(updated)
-                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onResetOrientation = {
                 val front = config.video.facing == CameraFacing.FRONT
@@ -197,7 +196,6 @@ class MainActivity : ComponentActivity() {
                         .withMirrorFor(front, if (front) false else true),
                 )
                 persist(updated)
-                if (state.running || state.starting) engine.updateVideoTransform(updated.video)
             },
             onTakePhoto = ::takePhoto,
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },

@@ -296,15 +296,14 @@ class StreamEngine(private val context: Context) {
 
     /**
      * 画面几何变化（旋转/镜像/填充/校准）：直接改运行中的 GL 变换，不重连推流。
-     * 只有编码参数真的变了才重建管线。
+     * 分辨率/帧率/码率变化：只重建编码器和 GL 输出，相机和推流会话保持。
      */
     fun updateVideoTransform(video: VideoConfig) {
         val old = currentConfig.video
         currentConfig = currentConfig.copy(video = video)
         if (!running.get()) return
         when {
-            // 编码参数变化：当前先重建管线；后续可做 SDP/RTP 带内更新
-            old.requiresEncoderRestart(video) -> start(currentConfig)
+            old.requiresEncoderRestart(video) -> camera?.reconfigureEncoder(video)
             // 前后摄切换：只重开相机，编码器和推流会话保持
             old.facing != video.facing -> camera?.switchCamera(video)
             else -> camera?.applyVideoConfig(video)

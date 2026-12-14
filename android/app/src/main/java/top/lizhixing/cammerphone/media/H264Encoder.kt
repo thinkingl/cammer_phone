@@ -15,6 +15,7 @@ class H264Encoder(
     private val fps: Int,
     private val bitrateKbps: Int,
     private val keyFrameIntervalSec: Int,
+    private val ptsClock: PtsClock = PtsClock(),
     private val onConfig: (VideoCodecConfig) -> Unit,
     private val onFrame: (EncodedFrame) -> Unit,
     private val onError: (String) -> Unit,
@@ -60,8 +61,9 @@ class H264Encoder(
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
     private var configSent = false
-    private var basePtsUs = -1L
     private var lastPtsUs = 0L
+    private var sps: ByteArray? = null
+    private var pps: ByteArray? = null
 
     val inputSurface: Surface get() = checkNotNull(surface) { "encoder not started" }
 
@@ -93,10 +95,15 @@ class H264Encoder(
                         setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                         setInteger(
                             MediaFormat.KEY_LEVEL,
-                            if (width * height > 1280 * 720) {
-                                MediaCodecInfo.CodecProfileLevel.AVCLevel41
-                            } else {
-                                MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                            when {
+                                width * height >= 3840 * 2160 ->
+                                    MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                                width * height >= 2560 * 1440 ->
+                                    MediaCodecInfo.CodecProfileLevel.AVCLevel5
+                                width * height >= 1920 * 1080 ->
+                                    MediaCodecInfo.CodecProfileLevel.AVCLevel41
+                                else ->
+                                    MediaCodecInfo.CodecProfileLevel.AVCLevel31
                             },
                         )
                     }
@@ -136,20 +143,25 @@ class H264Encoder(
                             buf.limit(info.offset + info.size)
                             val data = ByteArray(info.size)
                             buf.get(data)
+                            var out = data
                             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                                 emitConfig(data, null)
                             } else {
-                                var pts = info.presentationTimeUs
-                                if (basePtsUs < 0) basePtsUs = pts
-                                pts -= basePtsUs
+                                // 使用共享 PTS 基准：编码器重建后时间戳继续前进，
+                                // 不会回跳，也不会和从 0 开始的音频时间轴错位。
+                                var pts = ptsClock.toMediaUs(info.presentationTimeUs)
                                 if (pts <= lastPtsUs) pts = lastPtsUs + 1
                                 lastPtsUs = pts
+                                val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                                // 运行中切换分辨率后，SDP 里的旧分辨率不会变；把新的
+                                // SPS/PPS 跟随关键帧带内发送，解码端可以及时切换。
+                                if (keyFrame) out = withParamSets(data)
                                 onFrame(
                                     EncodedFrame(
                                         track = TrackType.VIDEO,
-                                        data = data,
+                                        data = out,
                                         ptsUs = pts,
-                                        isKeyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+                                        isKeyFrame = keyFrame,
                                     )
                                 )
                             }
@@ -171,7 +183,43 @@ class H264Encoder(
         if (configSent) return
         val spsPps = NalUtil.extractSpsPps(csd0, csd1) ?: return
         configSent = true
+        sps = spsPps.first
+        pps = spsPps.second
         onConfig(VideoCodecConfig(spsPps.first, spsPps.second, width, height, fps))
+    }
+
+    /** 关键帧缺少 SPS/PPS 时补上，保证带内也能感知分辨率变化。 */
+    private fun withParamSets(data: ByteArray): ByteArray {
+        val s = sps ?: return data
+        val p = pps ?: return data
+        val types = NalUtil.splitAnnexB(data).map {
+            it.firstOrNull()?.toInt()?.and(0x1F) ?: -1
+        }.toSet()
+        if (types.contains(7) && types.contains(8)) return data
+        val out = java.io.ByteArrayOutputStream(data.size + s.size + p.size + 8)
+        if (!types.contains(7)) {
+            out.write(byteArrayOf(0, 0, 0, 1))
+            out.write(s)
+        }
+        if (!types.contains(8)) {
+            out.write(byteArrayOf(0, 0, 0, 1))
+            out.write(p)
+        }
+        out.write(data)
+        return out.toByteArray()
+    }
+
+    /** 运行中修改码率，不重建编码器/推流。 */
+    fun setBitrate(kbps: Int) {
+        val c = codec ?: return
+        runCatching {
+            c.setParameters(
+                Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000)
+                },
+            )
+            Log.i(TAG, "bitrate -> ${kbps}kbps")
+        }.onFailure { Log.w(TAG, "set bitrate failed", it) }
     }
 
     fun requestKeyFrame() {

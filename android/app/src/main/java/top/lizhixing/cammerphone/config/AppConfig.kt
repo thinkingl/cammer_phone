@@ -81,6 +81,14 @@ data class VideoConfig(
             fps != next.fps ||
             bitrateKbps != next.bitrateKbps ||
             keyFrameIntervalSec != next.keyFrameIntervalSec
+
+    /** 只有码率变化时可直接用 MediaCodec 运行时参数，不必重建编码器。 */
+    fun onlyBitrateChanged(next: VideoConfig): Boolean =
+        width == next.width &&
+            height == next.height &&
+            fps == next.fps &&
+            keyFrameIntervalSec == next.keyFrameIntervalSec &&
+            bitrateKbps != next.bitrateKbps
 }
 
 data class OsdConfig(

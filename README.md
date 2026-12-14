@@ -24,7 +24,7 @@ cammer_phone/
 - GB28181 语音对讲：G.711 PCMA/PCMU 播放平台音频，麦克风 G.711 上行
 - 支持平台 direct audio-only INVITE 和 Broadcast 通知 + 设备 INVITE 两种对讲流程
 - GB28181 SIP 注册/媒体状态持久化：进程重启复用端口/Call-ID/媒体并立即刷新 REGISTER；心跳只作探活，服务端资源被拆则自动重注册
-- 画面方向：按 Camera2 sensorOrientation + 当前 display rotation + 每摄像头校准偏移计算；监听 display 旋转，平板横屏/竖起来都能实时更新，只旋转画面内容，不改变配置的输出分辨率
+- 画面方向：按设备 profile 使用物理方向（手机）或 display rotation（平板）+ 每摄像头校准偏移；监听物理/display 旋转，手机横竖屏和平板 pivot 都能实时更新
 - 旋转手机 / 改填充模式 / 改校准角度只更新 GL 变换，不重启编码器，也不断开 RTSP / GB28181 推流
 - 运行中切换前后摄像头只重开相机，复用编码器和推流会话，不会重新注册 GB28181
 - 输出分辨率严格保持配置值（如 1280x720 始终输出 1280x720，不会自动变 720x1280）
@@ -107,7 +107,7 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 | 帧率 | Auto | 自动使用摄像头最高采集帧率；也可选 15/20/24/25/30 |
 | 视频码率 | 1500 kbps | 可调 1000–20000 |
 | 关键帧 | 3 s | 新客户端/断线重连快速出图 |
-| 方向 | 自动 | Camera2 sensorOrientation + 当前 display rotation + 每摄像头校准偏移；监听 display 旋转 |
+| 方向 | 自动 | 手机按物理方向、平板按 display rotation；叠加每摄像头校准偏移 |
 | 音频 | 16 kHz 单声道 AAC-LC 48 kbps | 语音场景足够，带宽友好 |
 
 ## 画面几何（旋转 / 裁切 / 适应 / 拉伸）

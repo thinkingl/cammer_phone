@@ -24,6 +24,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import top.lizhixing.cammerphone.config.CameraFacing
+import top.lizhixing.cammerphone.config.CameraProfiles
 import top.lizhixing.cammerphone.config.VideoConfig
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -413,21 +414,26 @@ class Camera2VideoSource(
         VideoRotation.isPortrait(rotationDeg)
 
     private fun desiredRotation(wantFront: Boolean): Int {
-        val display = displayRotationDegrees()
-        return if (wantFront) {
-            VideoRotation.front(
+        if (wantFront) {
+            return VideoRotation.front(
                 sensorOrientation = sensorOrientation,
-                displayRotation = display,
+                rotation = deviceRotation,
                 mirror = config.mirrorFor(true),
                 offset = config.offsetFor(true),
             )
-        } else {
-            VideoRotation.rear(
-                sensorOrientation = sensorOrientation,
-                displayRotation = display,
-                offset = config.offsetFor(false),
-            )
         }
+        // 手机跟随物理方向；平板 pivot 不改变物理角度，后摄跟随 display。
+        val rearSource = if (CameraProfiles.rearUsesDisplayRotation) {
+            displayRotationDegrees()
+        } else {
+            deviceRotation
+        }
+        return VideoRotation.rear(
+            sensorOrientation = sensorOrientation,
+            rotation = rearSource,
+            sign = CameraProfiles.rearRotationSign,
+            offset = config.offsetFor(false),
+        )
     }
 
     private fun contentAspect(size: Size, portrait: Boolean): Float =
@@ -613,7 +619,9 @@ class Camera2VideoSource(
         Log.i(
             TAG,
             "orientation sensor=$sensorOrientation device=$deviceRotation " +
-                "display=${displayRotationDegrees()} naturalLandscape=${naturalLandscape()} " +
+                "display=${displayRotationDegrees()} " +
+                "rearSource=${if (CameraProfiles.rearUsesDisplayRotation) "display" else "device"} " +
+                "sign=${CameraProfiles.rearRotationSign} " +
                 "manual=${config.rotationFor(front)} offset=${config.offsetFor(front)} " +
                 "mirror=${config.mirrorFor(front)} -> $rotationDeg (out ${dstW}x$dstH)",
         )

@@ -15,10 +15,20 @@ enum class CameraFacing(val label: String) {
  */
 object CameraProfiles {
     private val isMix = Build.MODEL.equals("MIX", true) || Build.DEVICE.equals("lithium", true)
+    private val isPad = Build.MODEL.equals("23046RP50C", true) || Build.DEVICE.equals("liuqin", true)
     val defaultFrontRotation: Int = if (isMix) 270 else -1
     val defaultFrontMirror: Boolean = false
     val defaultBackRotation: Int = -1
-    val defaultBackMirror: Boolean = isMix
+    val defaultBackMirror: Boolean = isMix || isPad
+
+    /**
+     * 平板后摄的 sensor/display 旋转方向与手机相反：
+     * - 手机：sensor - device，竖屏 90°，横屏 0°；
+     * - 平板：sensor + display，横屏 180°，竖屏 90°。
+     * 平板的 pivot 不会改变物理方向，必须用 display rotation。
+     */
+    val rearUsesDisplayRotation: Boolean = isPad
+    val rearRotationSign: Int = if (isPad) 1 else -1
 }
 
 enum class FillMode(val label: String) {

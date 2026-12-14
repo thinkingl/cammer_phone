@@ -95,6 +95,8 @@ data class OsdConfig(
     val enabled: Boolean = true,
     /** 第一行 OSD；留空时使用 GB28181 设备名 */
     val line1: String = "",
+    /** 右上角详细性能面板 */
+    val perfEnabled: Boolean = false,
 )
 
 data class AudioConfig(
@@ -205,6 +207,7 @@ object ConfigCodec {
         root.put("osd", JSONObject().apply {
             put("enabled", config.osd.enabled)
             put("line1", config.osd.line1)
+            put("perfEnabled", config.osd.perfEnabled)
         })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
@@ -323,6 +326,7 @@ object ConfigCodec {
                 osd = OsdConfig(
                     enabled = osdJson?.optBoolean("enabled", true) ?: true,
                     line1 = osdJson?.optString("line1", "") ?: "",
+                    perfEnabled = osdJson?.optBoolean("perfEnabled", false) ?: false,
                 ),
                 targets = targets,
             )

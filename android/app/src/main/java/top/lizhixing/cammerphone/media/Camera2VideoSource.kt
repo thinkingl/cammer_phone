@@ -33,6 +33,7 @@ class Camera2VideoSource(
     config: VideoConfig,
     osdEnabled: Boolean = false,
     osdLine1: String = "",
+    osdPerfEnabled: Boolean = false,
     private val hub: StreamHub,
     private val onLog: (String) -> Unit,
     private val onError: (String) -> Unit,
@@ -48,6 +49,10 @@ class Camera2VideoSource(
     private var osdEnabled: Boolean = osdEnabled
     @Volatile
     private var osdLine1: String = osdLine1
+    @Volatile
+    private var osdPerfEnabled: Boolean = osdPerfEnabled
+    @Volatile
+    private var lastPerf: PerfMetrics? = null
 
     private val thread = HandlerThread("cammer-camera")
     private var handler: Handler? = null
@@ -250,10 +255,17 @@ class Camera2VideoSource(
     }
 
     /** 运行中修改 OSD，不重建编码器、不重连推流。 */
-    fun updateOsd(enabled: Boolean, line1: String) {
+    fun updateOsd(enabled: Boolean, line1: String, perfEnabled: Boolean) {
         osdEnabled = enabled
         osdLine1 = line1
-        renderer?.updateOsd(enabled, line1)
+        osdPerfEnabled = perfEnabled
+        renderer?.updateOsd(enabled, line1, perfEnabled)
+    }
+
+    /** 每秒推送一次性能指标；只更新右上角小纹理。 */
+    fun updatePerf(metrics: PerfMetrics) {
+        lastPerf = metrics
+        renderer?.updatePerf(metrics)
     }
 
     /** 只改画面几何（旋转/镜像/填充），不重建编码器、不重连推流。 */
@@ -435,10 +447,12 @@ class Camera2VideoSource(
                 onError = onError,
                 osdEnabled = osdEnabled,
                 osdLine1 = osdLine1,
+                perfEnabled = osdPerfEnabled,
             )
             renderer = gl
             gl.setPreviewSurface(previewSurface)
             gl.start()
+            lastPerf?.let { gl.updatePerf(it) }
         } catch (t: Throwable) {
             Log.e(TAG, "setupPipeline failed", t)
             onError("编码管线初始化失败: ${t.message}")

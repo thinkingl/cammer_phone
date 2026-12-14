@@ -32,9 +32,12 @@ class GlVideoRenderer(
     private val onError: (String) -> Unit,
     private val osdEnabled: Boolean = false,
     private val osdLine1: String = "",
+    private val perfEnabled: Boolean = false,
 ) {
     private companion object {
         const val TAG = "GlVideoRenderer"
+        /** 性能面板开启时第一行字幕最多占用的宽度比例 */
+        const val OSD_LINE1_WIDTH_WITH_PERF = 0.54f
     }
 
     private val thread = HandlerThread("cammer-gl")
@@ -45,6 +48,9 @@ class GlVideoRenderer(
     private var osdRenderer: OsdRenderer? = null
     private var osdOn = osdEnabled
     private var osdLine = osdLine1
+    private var perfOn = perfEnabled
+    private var perfRenderer: PerfOsdRenderer? = null
+    private var lastPerf: PerfMetrics? = null
     private var textureId = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var encoderEglSurface: android.opengl.EGLSurface? = null
@@ -110,7 +116,12 @@ class GlVideoRenderer(
             st.setDefaultBufferSize(sourceWidth, sourceHeight)
             surfaceTexture = st
             renderer = OesRenderer()
-            if (osdOn) osdRenderer = OsdRenderer(osdLine)
+            if (osdOn) {
+                osdRenderer = OsdRenderer(osdLine).also { applyLine1Limit(it) }
+            }
+            if (perfOn) {
+                perfRenderer = PerfOsdRenderer().also { it.update(lastPerf ?: PerfMetrics()) }
+            }
             st.setOnFrameAvailableListener({
                 if (frameScheduled.compareAndSet(false, true)) {
                     handler?.post {
@@ -175,23 +186,49 @@ class GlVideoRenderer(
         done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
-    /** 运行中修改 OSD：只更新字幕纹理，不重建编码器/推流。 */
-    fun updateOsd(enabled: Boolean, line1: String) {
+    /** 运行中修改 OSD：只更新字幕/性能纹理，不重建编码器/推流。 */
+    fun updateOsd(enabled: Boolean, line1: String, perfEnabled: Boolean) {
         handler?.post {
             osdOn = enabled
             osdLine = line1
-            if (!enabled) {
+            perfOn = perfEnabled
+            if (!osdOn) {
                 osdRenderer?.release()
                 osdRenderer = null
             } else {
                 val current = osdRenderer
                 if (current == null) {
-                    osdRenderer = OsdRenderer(line1)
+                    osdRenderer = OsdRenderer(line1).also { applyLine1Limit(it) }
                 } else {
                     current.line1 = line1
                 }
             }
-            Log.i(TAG, "osd update enabled=$enabled line1=$line1")
+            if (!perfOn) {
+                perfRenderer?.release()
+                perfRenderer = null
+            } else if (perfRenderer == null) {
+                perfRenderer = PerfOsdRenderer().also {
+                    it.update(lastPerf ?: PerfMetrics())
+                }
+            }
+            osdRenderer?.let { applyLine1Limit(it) }
+            Log.i(TAG, "osd update enabled=$enabled perf=$perfEnabled line1=$line1")
+        }
+    }
+
+    /** 每秒推送一次性能数据；只重绘右上角小纹理。 */
+    fun updatePerf(metrics: PerfMetrics) {
+        lastPerf = metrics
+        handler?.post {
+            perfRenderer?.update(metrics)
+        }
+    }
+
+    private fun applyLine1Limit(renderer: OsdRenderer) {
+        renderer.line1MaxWidth = if (perfOn) {
+            OsdRenderer.BITMAP_WIDTH * OSD_LINE1_WIDTH_WITH_PERF
+        } else {
+            OsdRenderer.BITMAP_WIDTH - 60f
         }
     }
 
@@ -248,6 +285,14 @@ class GlVideoRenderer(
                 )
                 osd.draw(dstWidth, dstHeight, rect.x, rect.y, rect.width, rect.height)
             }
+            if (perfOn) {
+                perfRenderer?.let { perf ->
+                    val rect = OsdGeometry.perfPanelRect(
+                        OsdRect(0f, 0f, dstWidth.toFloat(), dstHeight.toFloat())
+                    )
+                    perf.draw(dstWidth, dstHeight, rect.x, rect.y, rect.width, rect.height)
+                }
+            }
             core.setPresentationTime(enc, st.timestamp)
             core.swap(enc)
 
@@ -262,16 +307,22 @@ class GlVideoRenderer(
                     }
                     val pv = VideoGeometry.viewport(contentAspect, pw, ph, currentFillMode)
                     r.drawViewport(textureId, finalMatrix, pv.x, pv.y, pv.width, pv.height)
+                    val output = OsdGeometry.previewOutputRect(
+                        contentAspect = contentAspect,
+                        targetAspect = dstWidth.toFloat() / dstHeight,
+                        previewW = pw.toFloat(),
+                        previewH = ph.toFloat(),
+                        mode = currentFillMode,
+                    )
                     osdRenderer?.let { osd ->
-                        val output = OsdGeometry.previewOutputRect(
-                            contentAspect = contentAspect,
-                            targetAspect = dstWidth.toFloat() / dstHeight,
-                            previewW = pw.toFloat(),
-                            previewH = ph.toFloat(),
-                            mode = currentFillMode,
-                        )
                         val rect = OsdGeometry.osdRect(output)
                         osd.draw(pw, ph, rect.x, rect.y, rect.width, rect.height)
+                    }
+                    if (perfOn) {
+                        perfRenderer?.let { perf ->
+                            val rect = OsdGeometry.perfPanelRect(output)
+                            perf.draw(pw, ph, rect.x, rect.y, rect.width, rect.height)
+                        }
                     }
                 }
                 core.swap(prev)
@@ -329,6 +380,8 @@ class GlVideoRenderer(
                 renderer = null
                 osdRenderer?.release()
                 osdRenderer = null
+                perfRenderer?.release()
+                perfRenderer = null
                 egl?.release()
                 egl = null
             } catch (t: Throwable) {

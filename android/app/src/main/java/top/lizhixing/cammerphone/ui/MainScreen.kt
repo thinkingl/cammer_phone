@@ -1237,11 +1237,16 @@ private fun ParamsTab(
             Column(Modifier.weight(1f)) {
                 Text("OSD 字幕", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    if (config.osd.enabled) {
-                        val first = config.osd.line1.ifBlank { osdDeviceName }
-                        "$first / 本地时间(ms)"
-                    } else {
-                        "已关闭"
+                    buildString {
+                        if (config.osd.enabled) {
+                            val first = config.osd.line1.ifBlank { osdDeviceName }
+                            append("$first / 本地时间(ms)")
+                        }
+                        if (config.osd.perfEnabled) {
+                            if (isNotEmpty()) append(" + ")
+                            append("右上角性能")
+                        }
+                        if (isEmpty()) append("已关闭")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = WebTextSecondary,
@@ -1266,7 +1271,7 @@ private fun ParamsTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("显示 OSD", modifier = Modifier.weight(1f))
+                        Text("显示设备名/时间（左上角）", modifier = Modifier.weight(1f))
                         Switch(
                             checked = config.osd.enabled,
                             onCheckedChange = {
@@ -1294,6 +1299,22 @@ private fun ParamsTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = WebTextSecondary,
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("右上角性能信息", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "分辨率 / 帧率 / 码率 / CPU / 主频 / 温度 / 电量 / 运行时长",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WebTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = config.osd.perfEnabled,
+                            onCheckedChange = {
+                                onConfigChange(config.copy(osd = config.osd.copy(perfEnabled = it)))
+                            },
+                        )
+                    }
                     Text(
                         "OSD 修改实时生效，不会重启推流",
                         style = MaterialTheme.typography.bodySmall,

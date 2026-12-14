@@ -14,6 +14,27 @@ object OsdGeometry {
     /** OSD 位图 1280x160。 */
     const val TEXTURE_ASPECT = 160f / 1280f
 
+    /** 右上角性能面板：占输出宽度的比例、边距比例、最大高度比例。 */
+    const val PERF_WIDTH_RATIO = 0.40f
+    const val PERF_MARGIN_RATIO = 0.012f
+    const val PERF_MAX_HEIGHT_RATIO = 0.58f
+
+    fun perfPanelRect(output: OsdRect): OsdRect {
+        if (output.width <= 0f || output.height <= 0f) return OsdRect(0f, 0f, 0f, 0f)
+        val margin = output.width * PERF_MARGIN_RATIO
+        val maxByWidth = output.width - margin * 2f
+        val maxByHeight = output.height * PERF_MAX_HEIGHT_RATIO / PerfOsdRenderer.TEXTURE_ASPECT
+        val width = minOf(output.width * PERF_WIDTH_RATIO, maxByHeight, maxByWidth)
+        if (width <= 0f) return OsdRect(0f, 0f, 0f, 0f)
+        val height = width * PerfOsdRenderer.TEXTURE_ASPECT
+        return OsdRect(
+            x = output.x + output.width - width - margin,
+            y = output.y + margin,
+            width = width,
+            height = height,
+        )
+    }
+
     fun previewOutputRect(
         contentAspect: Float,
         targetAspect: Float,

@@ -16,6 +16,8 @@ import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
 import top.lizhixing.cammerphone.media.Camera2VideoSource
 import top.lizhixing.cammerphone.media.OsdText
+import top.lizhixing.cammerphone.media.PerfMetrics
+import top.lizhixing.cammerphone.media.PerfSampler
 import top.lizhixing.cammerphone.media.StreamHub
 import top.lizhixing.cammerphone.protocol.RtspPushClient
 import top.lizhixing.cammerphone.protocol.gb28181.Gb28181Client
@@ -37,6 +39,7 @@ class StreamEngine(private val context: Context) {
     private val gbClients = ConcurrentHashMap<String, Gb28181Client>()
     private val targetLock = Any()
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
+    private val perfSampler = PerfSampler(context)
     private var statsThread: Thread? = null
     private var startedAt = 0L
     @Volatile
@@ -96,6 +99,7 @@ class StreamEngine(private val context: Context) {
             config = config.video,
             osdEnabled = config.osd.enabled,
             osdLine1 = osdLine1,
+            osdPerfEnabled = config.osd.perfEnabled,
             hub = h,
             onLog = ::log,
             onError = ::onError,
@@ -175,11 +179,11 @@ class StreamEngine(private val context: Context) {
         camera?.requestKeyFrame()
     }
 
-    /** OSD 是纯渲染参数：运行中修改只更新字幕纹理，不重启推流。 */
+    /** OSD 是纯渲染参数：运行中修改只更新字幕/性能纹理，不重启推流。 */
     fun updateOsd(osd: OsdConfig) {
         currentConfig = currentConfig.copy(osd = osd)
         if (!running.get()) return
-        camera?.updateOsd(osd.enabled, resolveOsdLine1(currentConfig))
+        camera?.updateOsd(osd.enabled, resolveOsdLine1(currentConfig), osd.perfEnabled)
     }
 
     private fun resolveOsdLine1(config: AppConfig): String =
@@ -313,7 +317,8 @@ class StreamEngine(private val context: Context) {
     private fun startStats() {
         statsThread?.interrupt()
         statsThread = Thread({
-            var lastFrames = 0L
+            var lastFrames = hub?.videoFrames ?: 0L
+            var lastBytes = hub?.videoBytes ?: 0L
             var lastAt = System.currentTimeMillis()
             while (running.get()) {
                 try {
@@ -324,12 +329,20 @@ class StreamEngine(private val context: Context) {
                 val h = hub ?: break
                 val now = System.currentTimeMillis()
                 val frames = h.videoFrames
+                val bytes = h.videoBytes
                 val df = frames - lastFrames
                 val elapsed = ((now - lastAt).coerceAtLeast(1)) / 1000.0
+                val actualFps = (df / elapsed).toInt()
+                val encodedKbps = (((bytes - lastBytes).coerceAtLeast(0L)) * 8 / 1000.0 / elapsed).toInt()
                 lastFrames = frames
+                lastBytes = bytes
                 lastAt = now
                 val kbps = sortedStatuses().sumOf { it.bitrateKbps }
                 val vc = h.videoConfig
+                val uptime = if (startedAt > 0) (now - startedAt) / 1000 else 0
+                val perf = perfSampler.sample()
+                val online = statuses.values.count { it.state == TargetState.STREAMING }
+                val total = currentConfig.targets.count { it.enabled }
                 _state.update {
                     it.copy(
                         width = vc?.width ?: it.width,
@@ -339,12 +352,31 @@ class StreamEngine(private val context: Context) {
                         previewWidth = if (h.previewWidth > 0) h.previewWidth else it.previewWidth,
                         previewHeight = if (h.previewHeight > 0) h.previewHeight else it.previewHeight,
                         rotationDeg = h.rotationDeg,
-                        uptimeSec = if (startedAt > 0) (now - startedAt) / 1000 else 0,
-                        actualFps = (df / elapsed).toInt(),
+                        uptimeSec = uptime,
+                        actualFps = actualFps,
                         sentKbps = kbps,
                         targets = sortedStatuses(),
                     )
                 }
+                camera?.updatePerf(
+                    PerfMetrics(
+                        width = vc?.width ?: 0,
+                        height = vc?.height ?: 0,
+                        actualFps = actualFps,
+                        targetFps = vc?.fps ?: currentConfig.video.fps,
+                        encodedKbps = encodedKbps,
+                        configuredKbps = currentConfig.video.bitrateKbps,
+                        cpuPercent = perf.cpuPercent,
+                        cpuCurMhz = perf.cpuCurMhz,
+                        cpuMaxMhz = perf.cpuMaxMhz,
+                        cpuHwMaxMhz = perf.cpuHwMaxMhz,
+                        tempC = perf.tempC,
+                        batteryPercent = perf.batteryPercent,
+                        uptimeSec = uptime,
+                        targetsOnline = online,
+                        targetsTotal = total,
+                    ),
+                )
             }
         }, "cammer-stats").apply {
             isDaemon = true

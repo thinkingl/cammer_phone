@@ -1,6 +1,7 @@
 package top.lizhixing.cammerphone.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.lizhixing.cammerphone.config.FillMode
 import java.util.Locale
@@ -94,4 +95,40 @@ class OsdGeometryTest {
         assertEquals("CammerPhone", OsdText.resolveLine1("", ""))
     }
 
+    @Test
+    fun `perf panel sits at top right inside output`() {
+        val output = OsdRect(0f, 0f, 1280f, 720f)
+        val panel = OsdGeometry.perfPanelRect(output)
+        assertEquals(752.64f, panel.x, 0.01f)
+        assertEquals(15.36f, panel.y, 0.01f)
+        assertEquals(512f, panel.width, 0.01f)
+        assertEquals(512f * (460f / 900f), panel.height, 0.01f)
+        assertTrue(panel.x >= output.x)
+        assertTrue(panel.x + panel.width <= output.x + output.width)
+        assertTrue(panel.y + panel.height <= output.y + output.height)
+    }
+
+    @Test
+    fun `perf panel stays inside crop preview guide`() {
+        val output = OsdGeometry.previewOutputRect(
+            contentAspect = 0.75f,
+            targetAspect = 16f / 9f,
+            previewW = 720f,
+            previewH = 960f,
+            mode = FillMode.CROP,
+        )
+        val panel = OsdGeometry.perfPanelRect(output)
+        assertTrue(panel.x >= output.x)
+        assertTrue(panel.x + panel.width <= output.x + output.width + 0.01f)
+        assertTrue(panel.y >= output.y)
+        assertTrue(panel.y + panel.height <= output.y + output.height + 0.01f)
+    }
+
+    @Test
+    fun `perf panel respects wide output height limit`() {
+        val output = OsdRect(0f, 0f, 3840f, 1080f)
+        val panel = OsdGeometry.perfPanelRect(output)
+        assertTrue(panel.height <= output.height * OsdGeometry.PERF_MAX_HEIGHT_RATIO + 0.01f)
+        assertTrue(panel.x + panel.width <= output.width + 0.01f)
+    }
 }

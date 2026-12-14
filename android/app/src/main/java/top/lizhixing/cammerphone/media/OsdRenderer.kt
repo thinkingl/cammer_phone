@@ -50,6 +50,9 @@ class OsdRenderer(var line1: String) {
     }
     private val timeFormat = SimpleDateFormat(OsdText.TIME_PATTERN, Locale.getDefault())
 
+    /** 第一行最大宽度；右上角性能面板开启时缩短，避免文字压到面板。 */
+    var line1MaxWidth: Float = BITMAP_WIDTH - 60f
+
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(4 * 4 * 4)
         .order(ByteOrder.nativeOrder())
@@ -69,7 +72,7 @@ class OsdRenderer(var line1: String) {
         val text = TextUtils.ellipsize(
             line1.ifBlank { "CammerPhone" },
             TextPaint(linePaint),
-            BITMAP_WIDTH - 60f,
+            line1MaxWidth,
             TextUtils.TruncateAt.END,
         ).toString()
 

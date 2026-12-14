@@ -51,6 +51,10 @@ class Gb28181Client(
     private var lifecycle: Thread? = null
     private var media: GbMediaSession? = null
     private var talkback: GbTalkbackSession? = null
+    @Volatile
+    private var pendingBroadcastAckCallId: String? = null
+    @Volatile
+    private var pendingBroadcastInviteCallId: String? = null
     private val responses = LinkedBlockingQueue<SipMessage>()
     private var cseq = Random.nextInt(1, 10000)
     private var registered = false
@@ -98,7 +102,14 @@ class Gb28181Client(
 
     private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
         if (msg.status > 0) {
-            Log.i(TAG, "SIP response ${msg.status} cseq=${msg.header("CSeq")} call=${msg.header("Call-ID")}")
+            val callId = msg.header("Call-ID")
+            Log.i(TAG, "SIP response ${msg.status} cseq=${msg.header("CSeq")} call=$callId")
+            if (callId != null && callId == pendingBroadcastAckCallId) {
+                onLog("GB28181 广播应答响应 ${msg.status} ${SipMessage.reason(msg.status)}")
+            }
+            if (callId != null && callId == pendingBroadcastInviteCallId) {
+                onLog("GB28181 广播 INVITE 响应 ${msg.status} ${SipMessage.reason(msg.status)}")
+            }
             responses.offer(msg)
         } else {
             val t = transport ?: return
@@ -542,13 +553,25 @@ class Gb28181Client(
             "Broadcast INVITE -> uri=${invite.requestUri} to=${invite.header("To")} " +
                 "from=${invite.header("From")} subject=${invite.header("Subject")} sdp=$sdp",
         )
+        pendingBroadcastInviteCallId = callId
+        onLog(
+            "GB28181 广播 INVITE -> $sourceId " +
+                "媒体 ${publicIp ?: localIp}:${session.localPort} " +
+                "pt=${codec.payloadType} ssrc=${session.ssrc}"
+        )
         send(t, invite)
         val resp = awaitResponse(callId, 10000)
-        if (resp == null || resp.status !in 200..299) {
-            onLog("GB28181 语音广播 INVITE 失败 ${resp?.status}")
+        if (resp == null) {
+            onLog("GB28181 语音广播 INVITE 超时（10s 无最终响应）")
             session.stop()
             return
         }
+        if (resp.status !in 200..299) {
+            onLog("GB28181 语音广播 INVITE 失败 ${resp.status} ${SipMessage.reason(resp.status)}")
+            session.stop()
+            return
+        }
+        onLog("GB28181 语音广播 INVITE 200，开始接收平台音频")
         // 平台 200 可能带媒体地址；先打洞，避免 NAT 丢弃平台下发的音频
         val srcPort = Regex("m=audio\\s+(\\d+)").find(resp.body)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val srcIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(resp.body)?.groupValues?.getOrNull(1)?.trim()
@@ -631,6 +654,8 @@ class Gb28181Client(
             contentType = "Application/MANSCDP+xml",
             auth = null,
         )
+        pendingBroadcastAckCallId = req.header("Call-ID")
+        onLog("GB28181 广播应答 -> ${req.requestUri} (${req.header("To")})")
         Log.i(TAG, "Broadcast response -> uri=${req.requestUri} to=${req.header("To")} body=$body")
         send(t, req)
     }

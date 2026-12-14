@@ -102,6 +102,7 @@ GB28181 媒体发送 172.16.240.76:<port>
 | 开发机 | `192.168.88.102` |
 | x-media RTSP server | `192.168.88.102:5544` |
 | x-media RTSP 输出 | `192.168.88.102:5545` |
+| 呼叫测试平板 | `192.168.88.103:5555`，运行 cu-android |
 | 平台看到的 NAT 出口 | `172.16.194.145` |
 
 > 平台设备记录里的 `172.16.240.199` 是无效记录字段，**忽略它**。
@@ -134,6 +135,17 @@ GB28181 Catalog 应答 (...)
 GB28181 点播：172.16.240.76:<port> ssrc=...
 GB28181 媒体发送 172.16.240.76:<port> (local ...)
 ```
+
+## 呼叫/对讲验证（2026-12-14）
+
+- 平台向 Cammer 下发 `Broadcast`，`SourceID=32000000001360000001`，
+  `TargetID=32000000001120000046`。
+- Cammer 回 `BroadcastResponse`（必须元素形式，属性形式平台回 404）。
+- Cammer 主动向 `SourceID@172.16.240.76:33002` 发 audio-only INVITE，
+  `m=audio ... RTP/AVP 8` / PCMA，SSRC 必须无符号。
+- 平台 100 Trying → 200 OK → Cammer ACK → G.711 音频下发，
+  呼叫成功。
+- 详细流程见 [`docs/audio-talkback.md`](audio-talkback.md) §8。
 
 ## 备注
 

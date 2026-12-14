@@ -106,3 +106,59 @@ GB28181 对讲结束（收 245 包 / 发 0 包）
 - G.711 编解码和 16k→8k 重采样有 JVM 单元测试。
 
 真实平台验证时需要平台侧点「语音对讲」/「语音广播」，观察 App「日志」页即可。
+
+## 8. 真实平台呼叫验证（2026-12-14）
+
+测试环境：
+
+- 平台：`172.16.240.76:33002`（UDP）
+- Cammer 设备：`32000000001120000046`
+- 被叫通道：`32000000001320000203`
+- 主叫：平板 `192.168.88.103:5555`，运行 cu-android
+
+成功链路：
+
+```text
+平台 → 设备  MESSAGE Notify Broadcast
+            SN=34605
+            SourceID=32000000001360000001
+            TargetID=32000000001120000046
+设备 → 平台  MESSAGE BroadcastResponse
+平台 → 设备  SIP 200 OK
+设备 → 平台  INVITE sip:32000000001360000001@172.16.240.76:33002
+            Subject: 32000000001360000001:<ssrc>,32000000001120000046:0
+            m=audio <port> RTP/AVP 8 / PCMA
+平台 → 设备  100 Trying
+平台 → 设备  200 OK
+设备 → 平台  ACK
+平台 → 设备  G.711 RTP
+设备播放平台语音
+```
+
+这次联调确认的关键协议点：
+
+1. **BroadcastResponse 必须用元素形式**：
+
+   ```xml
+   <Response>
+     <CmdType>Broadcast</CmdType>
+     <SN>...</SN>
+     <DeviceID>...</DeviceID>
+     <Result>OK</Result>
+   </Response>
+   ```
+
+   用属性形式 `CmdType="Broadcast" SN="..."` 会被平台返回
+   `404 Not Found`。
+
+2. **SSRC 必须是无符号十进制**：SDP `y=` 和 `Subject` 里都不能出现负数；
+   用 Kotlin `toUInt()` 输出。
+
+3. **BroadcastResponse 回给 Broadcast 消息的发送方**：优先 `Contact`，
+   没有 `Contact` 时用 `From`，不要硬编码 SIP 域。
+
+4. **INVITE 的 100 Trying 不是最终响应**：必须继续等待 200/4xx/5xx，
+   最终收到 200 后发 ACK。
+
+5. 平台后续仍可能返回 `kdrest` 相关错误；本次成功的路径是 GB28181
+   Broadcast + 设备 INVITE-back，说明平台已经按 GB 对讲流程完成。

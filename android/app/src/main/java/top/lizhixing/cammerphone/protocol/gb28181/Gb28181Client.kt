@@ -98,6 +98,7 @@ class Gb28181Client(
 
     private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
         if (msg.status > 0) {
+            Log.i(TAG, "SIP response ${msg.status} cseq=${msg.header("CSeq")} call=${msg.header("Call-ID")}")
             responses.offer(msg)
         } else {
             val t = transport ?: return
@@ -209,11 +210,17 @@ class Gb28181Client(
             )
             val second = attempt(auth) ?: return false
             onLog("GB28181 REGISTER ${second.status}")
-            if (second.status in 200..299) registeredCallId = callId
+            if (second.status in 200..299) {
+                registered = true
+                registeredCallId = callId
+            }
             return second.status in 200..299
         }
         onLog("GB28181 REGISTER ${first.status}")
-        if (first.status in 200..299) registeredCallId = callId
+        if (first.status in 200..299) {
+            registered = true
+            registeredCallId = callId
+        }
         return first.status in 200..299
     }
 
@@ -318,6 +325,11 @@ class Gb28181Client(
 
 
     private fun handleRequest(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
+        if ((msg.method == "INVITE" || msg.method == "BYE") && !registered) {
+            // 平台旧绑定/旧会话：本端还没注册成功时不要应答，避免替旧会话保持在线
+            onLog("GB28181 未注册，忽略平台 ${msg.method} ${addr.hostAddress}")
+            return
+        }
         if ((msg.method == "INVITE" || msg.method == "BYE") && !isPlatformSource(addr)) {
             // 可能来自平台旧绑定/其它目标，直接忽略，不能把 403 发到当前平台
             onLog("GB28181 忽略非平台 ${msg.method} ${addr.hostAddress}")
@@ -470,10 +482,12 @@ class Gb28181Client(
         val sourceId = Regex("<SourceID>(.*?)</SourceID>").find(msg.body)?.groupValues?.getOrNull(1)?.trim()
         val targetId = Regex("<TargetID>(.*?)</TargetID>").find(msg.body)?.groupValues?.getOrNull(1)?.trim()
         val sn = Regex("<SN>(.*?)</SN>").find(msg.body)?.groupValues?.getOrNull(1)?.trim() ?: "$sn"
+        Log.i(TAG, "Broadcast raw=${msg.body}")
         if (sourceId.isNullOrBlank()) {
             onLog("GB28181 语音广播缺少 SourceID")
             return
         }
+        onLog("GB28181 语音广播通知：SN=$sn SourceID=$sourceId TargetID=$targetId")
         if (!targetId.isNullOrBlank() &&
             targetId != config.deviceId &&
             targetId != config.channelId &&
@@ -523,6 +537,11 @@ class Gb28181Client(
             auth = null,
         )
         invite.setHeader("Subject", "$sourceId:${session.ssrc},${config.deviceId}:0")
+        Log.i(
+            TAG,
+            "Broadcast INVITE -> uri=${invite.requestUri} to=${invite.header("To")} " +
+                "from=${invite.header("From")} subject=${invite.header("Subject")} sdp=$sdp",
+        )
         send(t, invite)
         val resp = awaitResponse(callId, 10000)
         if (resp == null || resp.status !in 200..299) {

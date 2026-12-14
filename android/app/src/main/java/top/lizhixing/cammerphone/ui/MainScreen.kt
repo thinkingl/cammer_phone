@@ -8,6 +8,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -1356,6 +1358,11 @@ private fun GbField(
 
 @Composable
 private fun LogsTab(state: StreamState) {
+    val lines = state.logs.takeLast(100)
+    val listState = rememberLazyListState()
+    LaunchedEffect(lines.size, lines.lastOrNull()) {
+        if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Card(
             modifier = Modifier.weight(1f),
@@ -1363,18 +1370,62 @@ private fun LogsTab(state: StreamState) {
             border = BorderStroke(0.5.dp, WebBorder),
             shape = RoundedCornerShape(8.dp),
         ) {
-            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("运行日志（最近 12 条）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                val lines = state.logs.takeLast(12)
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "运行日志",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "最近 ${lines.size} 条",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
                 if (lines.isEmpty()) {
-                    Text("暂无日志", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "暂无日志",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
-                    lines.forEach {
-                        Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(lines.size) { index ->
+                            Text(
+                                lines[index],
+                                modifier = Modifier.fillMaxWidth(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 if (state.lastError != null) {
-                    Text("最近错误: ${state.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                    HorizontalDivider(thickness = 0.5.dp, color = WebBorder)
+                    Text(
+                        "最近错误: ${state.lastError}",
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 11.sp,
+                    )
                 }
             }
         }

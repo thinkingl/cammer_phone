@@ -1160,7 +1160,7 @@ private fun ParamsTab(
                     onConfigChange(config.copy(video = v.copy(width = w, height = h)))
                 }
             }
-            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "25fps", "30fps"), Modifier.weight(1f), true) {
+            ChoiceDropdown("帧率", "${v.fps}fps", listOf("15fps", "20fps", "24fps", "25fps", "30fps"), Modifier.weight(1f), true) {
                 onConfigChange(config.copy(video = v.copy(fps = it.removeSuffix("fps").toInt())))
             }
         }

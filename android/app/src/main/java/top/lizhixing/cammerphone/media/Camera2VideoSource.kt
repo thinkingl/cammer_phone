@@ -509,9 +509,35 @@ class Camera2VideoSource(
             return null
         }
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
-        ranges.firstOrNull { it.lower == config.fps && it.upper == config.fps }?.let { return it }
-        return ranges.filter { it.upper >= config.fps && it.lower <= config.fps }
+
+        // 1. 优先精确的固定帧率，例如 30,30
+        ranges.firstOrNull { it.lower == config.fps && it.upper == config.fps }?.let {
+            Log.i(TAG, "fps target=${config.fps} -> ${it.lower}-${it.upper} (fixed)")
+            return it
+        }
+        // 2. 没有精确值时，优先选择 ±2fps 内的固定帧率。
+        //    这台机器没有 25,25，只有 24,24；25fps 会稳定落到 24fps，
+        //    比落到 8-30 可变范围后实际只有 22fps 更接近目标。
+        val nearestFixed = ranges
+            .filter { it.lower == it.upper }
+            .minByOrNull { abs(it.upper - config.fps) }
+        if (nearestFixed != null && abs(nearestFixed.upper - config.fps) <= 2) {
+            Log.i(
+                TAG,
+                "fps target=${config.fps} unsupported, use fixed " +
+                    "${nearestFixed.lower}-${nearestFixed.upper}",
+            )
+            return nearestFixed
+        }
+        // 3. 最后才退回包含目标值的可变范围。
+        val chosen = ranges.filter { it.upper >= config.fps && it.lower <= config.fps }
             .minByOrNull { (it.upper - it.lower) + abs(config.fps - it.upper) }
+        Log.i(
+            TAG,
+            "fps target=${config.fps} -> " +
+                (chosen?.let { "${it.lower}-${it.upper} (variable)" } ?: "none"),
+        )
+        return chosen
     }
 
     private fun chooseSize(map: StreamConfigurationMap?, w: Int, h: Int): Size? {

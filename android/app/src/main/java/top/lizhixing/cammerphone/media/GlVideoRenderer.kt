@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class GlVideoRenderer(
     private val encoderSurface: Surface,
-    private val srcWidth: Int,
-    private val srcHeight: Int,
+    srcWidth: Int,
+    srcHeight: Int,
     private val dstWidth: Int,
     private val dstHeight: Int,
     rotationDeg: Int,
@@ -50,6 +50,8 @@ class GlVideoRenderer(
     private val rotationMatrix = FloatArray(16)
     private val latch = CountDownLatch(1)
     private val started = AtomicBoolean(false)
+    private var sourceWidth = srcWidth
+    private var sourceHeight = srcHeight
     private var loggedPreview = false
     private var loggedEncoder = false
     private var loggedMatrix = false
@@ -100,7 +102,7 @@ class GlVideoRenderer(
             core.makeCurrent(encoderEglSurface)
             textureId = createExternalTexture()
             val st = SurfaceTexture(textureId)
-            st.setDefaultBufferSize(srcWidth, srcHeight)
+            st.setDefaultBufferSize(sourceWidth, sourceHeight)
             surfaceTexture = st
             renderer = OesRenderer()
             st.setOnFrameAvailableListener({
@@ -149,6 +151,22 @@ class GlVideoRenderer(
             Matrix.multiplyMM(out, 0, flip, 0, rotationMatrix, 0)
             System.arraycopy(out, 0, rotationMatrix, 0, 16)
         }
+    }
+
+    /** 切换前后摄像头后更新采集尺寸；SurfaceTexture 和编码器保持不变。 */
+    fun updateSourceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        if (sourceWidth == width && sourceHeight == height) return
+        val h = handler ?: return
+        val done = CountDownLatch(1)
+        h.post {
+            sourceWidth = width
+            sourceHeight = height
+            runCatching { surfaceTexture?.setDefaultBufferSize(width, height) }
+            Log.i(TAG, "source size -> ${width}x$height")
+            done.countDown()
+        }
+        done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     private fun applyPreviewSurface() {
@@ -207,7 +225,7 @@ class GlVideoRenderer(
                 if (pw > 0 && ph > 0) {
                     if (!loggedPreview) {
                         loggedPreview = true
-                        Log.i(TAG, "preview=${pw}x$ph src=${srcWidth}x$srcHeight dst=${dstWidth}x$dstHeight imageAspect=$contentAspect fill=$currentFillMode")
+                        Log.i(TAG, "preview=${pw}x$ph src=${sourceWidth}x$sourceHeight dst=${dstWidth}x$dstHeight imageAspect=$contentAspect fill=$currentFillMode")
                     }
                     val pv = VideoGeometry.viewport(contentAspect, pw, ph, currentFillMode)
                     r.drawViewport(textureId, finalMatrix, pv.x, pv.y, pv.width, pv.height)

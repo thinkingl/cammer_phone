@@ -71,6 +71,9 @@ class Camera2VideoSource(
     @Volatile
     private var previewSurface: Surface? = null
 
+    /** GL 渲染器交给 Camera2 的输出 Surface；切换摄像头时复用。 */
+    private var inputSurface: Surface? = null
+
     fun start() {
         if (!running.compareAndSet(false, true)) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -116,7 +119,7 @@ class Camera2VideoSource(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openCamera() {
+    private fun openCamera(reusePipeline: Boolean = false) {
         try {
             val wantFront = config.facing == CameraFacing.FRONT
             frontCamera = wantFront
@@ -163,7 +166,25 @@ class Camera2VideoSource(
                     }
                     device = camera
                     opened = true
-                    setupPipeline()
+                    val surface = inputSurface
+                    if (reusePipeline && surface != null && renderer != null) {
+                        renderer?.updateSourceSize(size.width, size.height)
+                        renderer?.updateTransform(
+                            rotationDeg = rotation,
+                            mirror = config.mirrorFor(wantFront),
+                            fillMode = config.fillMode,
+                            imageAspect = contentAspect(size, outputPortrait),
+                        )
+                        encoder?.requestKeyFrame()
+                        createSession(surface)
+                    } else {
+                        // 没有可复用的管线时，确保旧编码器不泄漏
+                        if (encoder != null) {
+                            runCatching { encoder?.stop() }
+                            encoder = null
+                        }
+                        setupPipeline()
+                    }
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -182,6 +203,31 @@ class Camera2VideoSource(
         } catch (t: Throwable) {
             Log.e(TAG, "openCamera failed", t)
             onError("打开相机失败: ${t.message}")
+        }
+    }
+
+    /**
+     * 运行中切换前后摄像头：只重开相机和 capture session，
+     * 编码器、GL 渲染器、RTSP/GB28181 会话全部保持不动。
+     */
+    fun switchCamera(video: VideoConfig) {
+        if (!running.get()) return
+        handler?.post {
+            if (!running.get()) return@post
+            if (video.facing == config.facing && renderer != null) {
+                config = video
+                applyOrientation()
+                return@post
+            }
+            config = video
+            onLog("切换摄像头：${video.facing.label}（推流不中断）")
+            runCatching { session?.stopRepeating() }
+            runCatching { session?.close() }
+            session = null
+            runCatching { device?.close() }
+            device = null
+            opened = false
+            openCamera(reusePipeline = true)
         }
     }
 
@@ -280,6 +326,7 @@ class Camera2VideoSource(
                 fillMode = config.fillMode,
                 imageAspect = contentAspect(cameraSize!!, outputPortrait),
                 onReady = { _: SurfaceTexture, surface: Surface ->
+                    inputSurface = surface
                     handler?.post { createSession(surface) }
                 },
                 onError = onError,
@@ -382,6 +429,8 @@ class Camera2VideoSource(
         device = null
         renderer?.release()
         renderer = null
+        runCatching { inputSurface?.release() }
+        inputSurface = null
         runCatching { Thread.sleep(120) }
         encoder?.stop()
         encoder = null

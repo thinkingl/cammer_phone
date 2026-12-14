@@ -76,8 +76,7 @@ data class VideoConfig(
      * 旋转、镜像、填充方式、校准 offset 都是纯画面几何，不能触发重连。
      */
     fun requiresEncoderRestart(next: VideoConfig): Boolean =
-        facing != next.facing ||
-            width != next.width ||
+        width != next.width ||
             height != next.height ||
             fps != next.fps ||
             bitrateKbps != next.bitrateKbps ||

@@ -42,6 +42,7 @@ class VideoConfigTest {
             base.copy(backMirror = false),
             base.copy(frontMirror = true),
             base.copy(mirror = false),
+            base.copy(facing = CameraFacing.FRONT),
         )
         for (next in renderOnly) {
             assertFalse("must not restart: $next", base.requiresEncoderRestart(next))
@@ -56,7 +57,6 @@ class VideoConfigTest {
             base.copy(fps = 30),
             base.copy(bitrateKbps = 2500),
             base.copy(keyFrameIntervalSec = 2),
-            base.copy(facing = CameraFacing.FRONT),
         )
         for (next in encoderChanges) {
             assertTrue("must restart: $next", base.requiresEncoderRestart(next))

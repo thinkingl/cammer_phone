@@ -270,15 +270,28 @@ OrientationEventListener
 
 | 变化 | 是否重启编码器/推流 |
 |---|---|
-| 旋转、镜像、填充模式、校准 offset、镜像开关 | 否 |
-| 分辨率、帧率、码率、关键帧间隔、前后摄切换 | 是（当前实现） |
+| 旋转、镜像、填充模式、校准 offset、镜像开关、前后摄切换 | 否 |
+| 分辨率、帧率、码率、关键帧间隔 | 是（当前实现） |
 
 > 编码参数变化后续也应该走媒体层带内更新：
 > RTSP 保持会话并发送新的 SPS/PPS（必要时 re-ANNOUNCE / SET_PARAMETER），
 > GB28181 在 PS 里携带新的 SPS/PPS 或对已有 SIP 会话 re-INVITE。
 > 当前代码在 `StreamEngine.updateVideoTransform()` 里留了 TODO，先保证旋转/裁切/校准不中断。
 
-### 5.3 预览自身的二次缩放
+### 5.3 前后摄切换不重启推流
+
+切换前后摄像头和旋转手机类似，属于「画面源变化」，不是编码参数变化：
+
+1. 只关闭旧的 `CameraCaptureSession` / `CameraDevice`；
+2. 保留 `H264Encoder`、`GlVideoRenderer`、EGL context 和 Camera2 输出 `Surface`；
+3. 用新摄像头重新 `openCamera`，复用同一个 GL `SurfaceTexture`；
+4. 更新 GL 的采集尺寸、旋转/镜像/viewport；
+5. 请求一个关键帧，让平台/RTSP 端尽快拿到新画面的 IDR；
+6. RTSP ANNOUNCE/RECORD、GB28181 REGISTER/INVITE/RTP 全部保持不动。
+
+所以切换前后摄时，GB28181 目标不会重新注册，推流不会中断。
+
+### 5.4 预览自身的二次缩放
 
 `TextureView` 的 Surface buffer 尺寸必须等于 View 尺寸，并且卡片比例要与
 `VideoGeometry` 使用的比例一致。否则 GL 里比例对了，`TextureView` 又会把

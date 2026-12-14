@@ -283,11 +283,12 @@ class StreamEngine(private val context: Context) {
         val old = currentConfig.video
         currentConfig = currentConfig.copy(video = video)
         if (!running.get()) return
-        if (old.requiresEncoderRestart(video)) {
-            // TODO: 编码参数变化后续改为 SDP/RTP 或 PS 带内更新，保持推流连接
-            start(currentConfig)
-        } else {
-            camera?.applyVideoConfig(video)
+        when {
+            // 编码参数变化：当前先重建管线；后续可做 SDP/RTP 带内更新
+            old.requiresEncoderRestart(video) -> start(currentConfig)
+            // 前后摄切换：只重开相机，编码器和推流会话保持
+            old.facing != video.facing -> camera?.switchCamera(video)
+            else -> camera?.applyVideoConfig(video)
         }
     }
 

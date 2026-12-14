@@ -151,7 +151,7 @@ class MainActivity : ComponentActivity() {
             val updated = config.copy(video = config.video.copy(facing = next))
             persist(updated)
             if (state.running || state.starting) {
-                StreamingService.start(context)
+                engine.updateVideoTransform(updated.video)
             }
         }
 

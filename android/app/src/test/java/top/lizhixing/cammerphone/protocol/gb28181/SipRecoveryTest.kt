@@ -47,25 +47,23 @@ class SipRecoveryTest {
     @Test
     fun `no state means fresh register`() {
         val p = plan(null)
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertFalse(p.reuseCallId)
-        assertFalse(p.probeImmediately)
         assertEquals("no_state", p.reason)
     }
 
     @Test
-    fun `valid state resumes without register and probes immediately`() {
+    fun `valid state is reusable but still needs a register refresh`() {
         val p = plan(state())
-        assertTrue(p.resumeRegistration)
+        assertTrue(p.stateUsable)
         assertTrue(p.reuseCallId)
-        assertTrue(p.probeImmediately)
-        assertEquals("resume", p.reason)
+        assertEquals("valid", p.reason)
     }
 
     @Test
     fun `changed fingerprint forces fresh register`() {
         val p = plan(state(fingerprintValue = "other"))
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertFalse(p.reuseCallId)
         assertEquals("fingerprint_changed", p.reason)
     }
@@ -73,12 +71,12 @@ class SipRecoveryTest {
     @Test
     fun `changed local ip or port cannot reuse binding`() {
         val ipChanged = plan(state(), ip = "192.168.88.241")
-        assertFalse(ipChanged.resumeRegistration)
+        assertFalse(ipChanged.stateUsable)
         assertFalse(ipChanged.reuseCallId)
         assertEquals("endpoint_changed", ipChanged.reason)
 
         val portChanged = plan(state(), port = 5061)
-        assertFalse(portChanged.resumeRegistration)
+        assertFalse(portChanged.stateUsable)
         assertFalse(portChanged.reuseCallId)
         assertEquals("endpoint_changed", portChanged.reason)
     }
@@ -86,36 +84,35 @@ class SipRecoveryTest {
     @Test
     fun `zero local port is never trusted`() {
         val p = plan(state(localPort = 0), port = 0)
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertFalse(p.reuseCallId)
     }
 
     @Test
     fun `expired state re-registers but may reuse call id on same endpoint`() {
         val p = plan(state(expiresAt = now + SipRecovery.RESUME_SAFETY_MS))
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertTrue(p.reuseCallId)
-        assertFalse(p.probeImmediately)
         assertEquals("expired", p.reason)
     }
 
     @Test
     fun `state just beyond safety window resumes`() {
         val p = plan(state(expiresAt = now + SipRecovery.RESUME_SAFETY_MS + 1))
-        assertTrue(p.resumeRegistration)
+        assertTrue(p.stateUsable)
     }
 
     @Test
     fun `state inside safety window does not resume`() {
         val p = plan(state(expiresAt = now + SipRecovery.RESUME_SAFETY_MS - 1))
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertEquals("expired", p.reason)
     }
 
     @Test
     fun `unregistered state keeps call id only for same endpoint`() {
         val same = plan(state(registered = false))
-        assertFalse(same.resumeRegistration)
+        assertFalse(same.stateUsable)
         assertTrue(same.reuseCallId)
         assertEquals("not_registered", same.reason)
 
@@ -126,7 +123,7 @@ class SipRecoveryTest {
     @Test
     fun `missing call id never reuses`() {
         val p = plan(state(callId = null))
-        assertTrue(p.resumeRegistration) // registration can still be probed
+        assertTrue(p.stateUsable) // state can still be reused
         assertFalse(p.reuseCallId)
     }
 
@@ -163,7 +160,7 @@ class SipRecoveryTest {
     fun `server resource torn down path`() {
         // 服务端注册已被拆：持久化状态本身仍“有效”，先恢复并心跳；
         val p = plan(state())
-        assertTrue(p.resumeRegistration)
+        assertTrue(p.stateUsable)
 
         // 心跳失败 -> 清媒体，标记未注册，保留 Call-ID 作为第一次重注册的候选
         val o = SipRecovery.afterKeepalive(false, "call-1")
@@ -192,13 +189,13 @@ class SipRecoveryTest {
     @Test
     fun `media is restorable even when registration is expired`() {
         val expired = state(expiresAt = now - 1L)
-        assertFalse(plan(expired).resumeRegistration)
+        assertFalse(plan(expired).stateUsable)
         assertTrue(SipRecovery.hasMedia(expired))
     }
     @Test
     fun `expiry zero never resumes`() {
         val p = plan(state(expiresAt = 0L))
-        assertFalse(p.resumeRegistration)
+        assertFalse(p.stateUsable)
         assertEquals("expired", p.reason)
     }
 

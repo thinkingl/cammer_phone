@@ -58,7 +58,6 @@ class Gb28181Client(
     private var restored: SipState? = null
     private var expiresAt = 0L
     private var restoredCallIdPending = false
-    private var restoredProbePending = false
 
     private var activeMediaIp: String? = null
     private var activeMediaPort = 0
@@ -136,22 +135,15 @@ class Gb28181Client(
         activeMediaPort = s.mediaDestPort
         activeMediaSsrc = s.mediaSsrc
         val plan = SipRecovery.plan(s, fingerprint, localIp, localPort, now)
-        if (plan.resumeRegistration) {
-            registered = true
-            registeredCallId = s.callId
-            if (plan.probeImmediately) lastKeepaliveAt = 0L
-            restoredProbePending = true
-            onLog(
-                "GB28181 恢复会话：$localIp:$localPort，" +
-                    "剩余 ${(s.expiresAt - now) / 1000}s (${plan.reason})"
-            )
-        } else {
-            registered = false
-            // 端口/IP 没变时，第一次重注册沿用旧 Call-ID，平台更容易接受绑定刷新
-            registeredCallId = s.callId?.takeIf { plan.reuseCallId }
-            restoredCallIdPending = plan.reuseCallId
-            onLog("GB28181 状态不可恢复（${plan.reason}），重新注册")
-        }
+        // 心跳 MESSAGE 的 200 只能证明 SIP 可达，不能证明平台登记在线；
+        // 重启后始终刷新一次 REGISTER，复用端口/Call-ID/媒体，避免平台显示离线。
+        registered = false
+        registeredCallId = s.callId?.takeIf { plan.reuseCallId }
+        restoredCallIdPending = plan.reuseCallId
+        onLog(
+            "GB28181 恢复状态：$localIp:$localPort 剩余 ${(s.expiresAt - now) / 1000}s " +
+                "(${plan.reason})，刷新注册"
+        )
     }
 
     private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
@@ -219,6 +211,7 @@ class Gb28181Client(
                 if (!registered) {
                     val preferred = if (restoredCallIdPending) registeredCallId else null
                     restoredCallIdPending = false
+                    onLog("GB28181 开始注册${if (preferred != null) "（复用 Call-ID）" else ""}")
                     if (register(t, preferred)) {
                         report(TargetState.STREAMING, "在线 ${config.deviceId}")
                     } else {
@@ -238,10 +231,6 @@ class Gb28181Client(
                     if (now - lastKeepaliveAt >= config.heartbeatSec * 1000L) {
                         lastKeepaliveAt = now
                         if (sendKeepalive(t)) {
-                            if (restoredProbePending) {
-                                restoredProbePending = false
-                                onLog("GB28181 会话恢复成功（心跳 200）")
-                            }
                             saveState()
                             report(TargetState.STREAMING, "在线 ${config.deviceId}")
                         } else {
@@ -285,7 +274,13 @@ class Gb28181Client(
             send(t, req)
             return awaitResponse(callId, 5000)
         }
-        val first = attempt(null) ?: return false
+        onLog("GB28181 REGISTER 发送 Call-ID=$callId")
+        val first = attempt(null)
+        if (first == null) {
+            onLog("GB28181 REGISTER 无响应（5s）")
+            return false
+        }
+        onLog("GB28181 REGISTER 响应 ${first.status} ${SipMessage.reason(first.status)}")
         if (first.status == 401 || first.status == 407) {
             val challengeHeader = first.header("WWW-Authenticate") ?: first.header("Proxy-Authenticate") ?: return false
             val challenge = DigestAuth.parseChallenge(challengeHeader)
@@ -300,14 +295,17 @@ class Gb28181Client(
                 nc = nc,
                 cnonce = cnonce,
             )
-            val second = attempt(auth) ?: return false
-            onLog("GB28181 REGISTER ${second.status}")
+            val second = attempt(auth)
+            if (second == null) {
+                onLog("GB28181 REGISTER 认证后无响应（5s）")
+                return false
+            }
+            onLog("GB28181 REGISTER 响应 ${second.status} ${SipMessage.reason(second.status)}")
             if (second.status in 200..299) {
                 onRegistered(callId)
             }
             return second.status in 200..299
         }
-        onLog("GB28181 REGISTER ${first.status}")
         if (first.status in 200..299) {
             onRegistered(callId)
         }
@@ -383,9 +381,11 @@ class Gb28181Client(
             "Application/MANSCDP+xml",
             null,
         )
+        onLog("GB28181 心跳发送 Call-ID=$callId")
         send(t, req)
         val resp = awaitResponse(callId, 5000)
         val ok = resp != null && resp.status in 200..299
+        onLog("GB28181 心跳响应 ${resp?.status ?: "超时"} Call-ID=$callId")
         if (!ok) onLog("GB28181 心跳失败 ${resp?.status ?: "超时"}")
         return ok
     }
@@ -427,6 +427,7 @@ class Gb28181Client(
         lastKeepaliveAt = now
         expiresAt = now + 3600_000L - SipRecovery.EXPIRY_GRACE_MS
         saveState()
+        onLog("GB28181 REGISTER 200，设备在线")
     }
 
     private fun saveState() {

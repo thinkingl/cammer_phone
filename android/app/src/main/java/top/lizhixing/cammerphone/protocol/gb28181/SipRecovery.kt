@@ -6,12 +6,10 @@ package top.lizhixing.cammerphone.protocol.gb28181
  * 等场景做单元测试。
  */
 data class SipRestorePlan(
-    /** 注册仍在有效期内且端点未变，可以跳过 REGISTER，直接心跳探活 */
-    val resumeRegistration: Boolean,
+    /** 状态仍在有效期内且端点未变；用于复用端口/Call-ID/媒体，但仍会刷新 REGISTER */
+    val stateUsable: Boolean,
     /** 第一次 REGISTER 是否沿用上次 Call-ID（同端点时更容易刷新旧绑定） */
     val reuseCallId: Boolean,
-    /** 恢复后是否需要立刻发一次心跳 */
-    val probeImmediately: Boolean,
     val reason: String,
 )
 
@@ -38,24 +36,24 @@ object SipRecovery {
         now: Long,
     ): SipRestorePlan {
         if (state == null) {
-            return SipRestorePlan(false, false, false, "no_state")
+            return SipRestorePlan(false, false, "no_state")
         }
         if (state.fingerprint != fingerprint) {
-            return SipRestorePlan(false, false, false, "fingerprint_changed")
+            return SipRestorePlan(false, false, "fingerprint_changed")
         }
         val sameEndpoint = localPort > 0 &&
             state.localIp == localIp &&
             state.localPort == localPort
         val reuse = sameEndpoint && !state.callId.isNullOrBlank()
         if (sameEndpoint && state.registered && state.expiresAt > now + RESUME_SAFETY_MS) {
-            return SipRestorePlan(true, reuse, true, "resume")
+            return SipRestorePlan(true, reuse, "valid")
         }
         val reason = when {
             !sameEndpoint -> "endpoint_changed"
             state.expiresAt <= now + RESUME_SAFETY_MS -> "expired"
             else -> "not_registered"
         }
-        return SipRestorePlan(false, reuse, false, reason)
+        return SipRestorePlan(false, reuse, reason)
     }
 
     /** 注册是否已经进入刷新窗口。 */

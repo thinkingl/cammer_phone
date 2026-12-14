@@ -123,38 +123,53 @@ requires ... RECORD_AUDIO and the app must be in the eligible state
 
 ## 6. 平板方向适配修复
 
-平板的 `sensorOrientation` 是 90，横屏时：
+最终方案：
+
+- 自动基准使用 **当前 display rotation**；
+- 通过 `DisplayManager.DisplayListener` 监听 display 旋转；
+- 手工校准偏移叠加在这个基准上，作为用户的固定基线。
+
+为什么不能只用物理方向：
+
+- 平板横置/支架安装时，把屏幕“竖起来”往往只是 pivot；
+- `OrientationEventListener` 的角度可能一直是 0，物理方向不变；
+- 但 `display rotation` 会从 90 变成 0；
+- 只用物理方向时，图像不会变化，这就是之前平板竖起来不旋转的原因。
+
+平板当前校准：
 
 ```text
-display rotation = 90
-OrientationEventListener device = 0（平板横放时可能仍报 0）
-手工校准 backOffset = 90
+sensorOrientation = 90
+displayRotation   = 90
+backOffset        = 180
+backMirror        = true
+=> final rotation = 90 - 90 + 180 = 180   （用户确认正确）
 ```
 
-旧算法用 `sensorOrientation - deviceRotation + offset`：
+把平板竖起来：
 
 ```text
-90 - 0 + 90 = 180°   ← 画面被多转了 180°
+displayRotation = 0
+=> 90 - 0 + 180 = 270
 ```
 
-新算法改用 Camera2 标准公式，以 **display rotation** 为准：
+画面会实时旋转，手工校准的 180° 基线不变。
+
+手机：
 
 ```text
-90 - 90 + 90 = 90°   ← 与手工校准一致
+sensorOrientation = 90
+displayRotation   = 0
+backOffset        = 0
+=> final rotation = 90 - 0 + 0 = 90   （保持原表现不变）
 ```
 
-手机竖屏：
+验证方式：用 `user_rotation` 模拟平板 pivot，日志能看到：
 
 ```text
-sensor 90 - display 0 + 0 = 90°   ← 与原来一致
+画面方向 270°，输出 1280x720 不变，推流不中断
+画面方向 180°，输出 1280x720 不变，推流不中断
 ```
-
-因此：
-
-- 手机竖屏方向不变；
-- 横屏平板自动得到正确的 90°；
-- 用户已有的 `backOffset=90` 手工校准继续有效；
-- 旋转平板时 display rotation 变化，画面仍按标准公式更新。
 
 纯逻辑测试在 `VideoRotationTest`。
 

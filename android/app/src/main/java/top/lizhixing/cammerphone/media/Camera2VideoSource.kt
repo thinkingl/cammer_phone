@@ -13,6 +13,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.view.OrientationEventListener
 import android.view.WindowManager
@@ -76,7 +77,17 @@ class Camera2VideoSource(
     private var outputPortrait = false
     private var frontCamera = false
     private var orientationListener: OrientationEventListener? = null
+    private var displayManager: DisplayManager? = null
     private val orientationLatch = CountDownLatch(1)
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (!opened) return
+            handler?.removeCallbacks(orientationApply)
+            handler?.postDelayed(orientationApply, 200)
+        }
+    }
 
     @Volatile
     private var deviceRotation = 0
@@ -125,6 +136,10 @@ class Camera2VideoSource(
             }.also { runCatching { it.enable() } }
         thread.start()
         handler = Handler(thread.looper)
+        displayManager = runCatching {
+            context.getSystemService(DisplayManager::class.java)
+        }.getOrNull()
+        displayManager?.registerDisplayListener(displayListener, handler)
         handler?.post { openCamera() }
     }
 
@@ -199,6 +214,12 @@ class Camera2VideoSource(
                     }
                     device = camera
                     opened = true
+                    // display rotation 可能在 openCamera() 之后才稳定，
+                    // 首帧前用当前值再算一次，避免启动瞬间方向错误。
+                    rotation = desiredRotation(frontCamera)
+                    outputPortrait = desiredPortrait(rotation)
+                    publishGeometry(size)
+                    logOrientation(rotation, dstWidth, dstHeight)
                     val surface = inputSurface
                     if (reusePipeline && surface != null && renderer != null) {
                         renderer?.updateSourceSize(size.width, size.height)
@@ -641,6 +662,8 @@ class Camera2VideoSource(
         opened = false
         orientationListener?.disable()
         orientationListener = null
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+        displayManager = null
         handler?.removeCallbacks(orientationApply)
         handler?.removeCallbacksAndMessages(null)
         thread.quitSafely()

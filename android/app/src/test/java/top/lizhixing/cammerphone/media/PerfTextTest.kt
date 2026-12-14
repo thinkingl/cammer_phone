@@ -62,7 +62,7 @@ class PerfTextTest {
     fun `warning thresholds highlight fps cpu temp and offline targets`() {
         assertTrue(PerfText.isWarning(metrics.copy(actualFps = 10), 0))
         assertFalse(PerfText.isWarning(metrics, 0))
-        assertTrue(PerfText.isWarning(metrics.copy(cpuCurMhz = 1000, cpuMaxMhz = 2150), 2))
+        assertFalse(PerfText.isWarning(metrics.copy(cpuCurMhz = 1000, cpuMaxMhz = 2150), 2))
         assertFalse(PerfText.isWarning(metrics, 2))
         assertTrue(PerfText.isWarning(metrics.copy(cpuCurMhz = 1500, cpuMaxMhz = 1500), 2))
         assertTrue(PerfText.freqPair(1500, 1500, 2340).endsWith("↓"))

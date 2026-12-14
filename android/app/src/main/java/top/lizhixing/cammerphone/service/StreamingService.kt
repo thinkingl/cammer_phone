@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import top.lizhixing.cammerphone.CammerApp
@@ -21,6 +22,7 @@ import top.lizhixing.cammerphone.R
 
 class StreamingService : Service() {
     companion object {
+        private const val TAG = "StreamingService"
         private const val CHANNEL_ID = "cammer_stream"
         private const val NOTIF_ID = 0xCA01
         private const val WAKE_TAG = "cammer:stream"
@@ -65,26 +67,41 @@ class StreamingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundCompat()
+        val config = app.configStore.load()
+        // Android 14+ 只申请当前真正需要的类型：关闭音频时不要声明麦克风，
+        // 否则会因 while-in-use 麦克风权限校验直接抛 SecurityException。
+        startForegroundCompat(includeMicrophone = config.audio.enabled)
+        if (!foreground) return START_NOT_STICKY
         acquireLocks()
-        app.engine.start(app.configStore.load())
+        app.engine.start(config)
         return START_NOT_STICKY
     }
 
     @SuppressLint("InlinedApi")
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(includeMicrophone: Boolean) {
         if (foreground) return
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (includeMicrophone) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 // API 29 只接受已定义的类型位；相机/麦克风位在 30 才完整
                 type = 0
             }
-            if (type == 0) {
-                startForeground(NOTIF_ID, notification)
-            } else {
-                startForeground(NOTIF_ID, notification, type)
+            try {
+                if (type == 0) {
+                    startForeground(NOTIF_ID, notification)
+                } else {
+                    startForeground(NOTIF_ID, notification, type)
+                }
+            } catch (t: SecurityException) {
+                // 例如 App 不在前台时启动相机/麦克风前台服务会失败。
+                // 不崩溃，记录原因并停止服务，等用户回到前台再启动。
+                Log.e(TAG, "startForeground failed type=$type audio=$includeMicrophone", t)
+                runCatching { stopSelf() }
+                return
             }
         } else {
             startForeground(NOTIF_ID, notification)

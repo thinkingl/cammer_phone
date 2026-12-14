@@ -92,10 +92,9 @@ object PerfText {
     /** 对应 5 行中哪一行需要高亮告警。 */
     fun isWarning(m: PerfMetrics, line: Int): Boolean = when (line) {
         0 -> m.targetFps > 0 && m.actualFps > 0 && m.actualFps * 100 < m.targetFps * 80
-        2 -> m.cpuMaxMhz > 0 && m.cpuCurMhz > 0 && (
-            m.cpuCurMhz * 100 < m.cpuMaxMhz * 70 ||
-                (m.cpuHwMaxMhz > 0 && m.cpuMaxMhz * 100 < m.cpuHwMaxMhz * 85)
-            )
+        // 只有系统限制被压低（热降频）才告警；当前频率低只是负载轻，不是异常。
+        2 -> m.cpuMaxMhz > 0 && m.cpuHwMaxMhz > 0 &&
+            m.cpuMaxMhz * 100 < m.cpuHwMaxMhz * 85
         3 -> m.tempC >= 60
         4 -> m.targetsTotal > 0 && m.targetsOnline < m.targetsTotal
         else -> false

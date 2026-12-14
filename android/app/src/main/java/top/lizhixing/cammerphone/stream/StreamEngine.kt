@@ -9,11 +9,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.OsdConfig
 import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
 import top.lizhixing.cammerphone.media.Camera2VideoSource
+import top.lizhixing.cammerphone.media.OsdText
 import top.lizhixing.cammerphone.media.StreamHub
 import top.lizhixing.cammerphone.protocol.RtspPushClient
 import top.lizhixing.cammerphone.protocol.gb28181.Gb28181Client
@@ -88,9 +90,12 @@ class StreamEngine(private val context: Context) {
         val h = StreamHub()
         hub = h
 
+        val osdLine1 = resolveOsdLine1(config)
         val cam = Camera2VideoSource(
             context = context,
             config = config.video,
+            osdEnabled = config.osd.enabled,
+            osdLine1 = osdLine1,
             hub = h,
             onLog = ::log,
             onError = ::onError,
@@ -169,6 +174,20 @@ class StreamEngine(private val context: Context) {
     fun requestKeyFrame() {
         camera?.requestKeyFrame()
     }
+
+    /** OSD 是纯渲染参数：运行中修改只更新字幕纹理，不重启推流。 */
+    fun updateOsd(osd: OsdConfig) {
+        currentConfig = currentConfig.copy(osd = osd)
+        if (!running.get()) return
+        camera?.updateOsd(osd.enabled, resolveOsdLine1(currentConfig))
+    }
+
+    private fun resolveOsdLine1(config: AppConfig): String =
+        OsdText.resolveLine1(
+            config.osd.line1,
+            config.targets.firstOrNull { it.protocol == TargetProtocol.GB28181 }?.gb?.deviceName
+                ?: config.targets.firstOrNull()?.name,
+        )
 
     /**
      * 只应用目标列表变化：新增/删除/修改某个目标时，只重连受影响的目标，

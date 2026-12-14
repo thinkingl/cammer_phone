@@ -30,6 +30,8 @@ class GlVideoRenderer(
     imageAspect: Float,
     private val onReady: (SurfaceTexture, Surface) -> Unit,
     private val onError: (String) -> Unit,
+    private val osdEnabled: Boolean = false,
+    private val osdLine1: String = "",
 ) {
     private companion object {
         const val TAG = "GlVideoRenderer"
@@ -40,6 +42,9 @@ class GlVideoRenderer(
     private var handler: Handler? = null
     private var egl: EglCore? = null
     private var renderer: OesRenderer? = null
+    private var osdRenderer: OsdRenderer? = null
+    private var osdOn = osdEnabled
+    private var osdLine = osdLine1
     private var textureId = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var encoderEglSurface: android.opengl.EGLSurface? = null
@@ -105,6 +110,7 @@ class GlVideoRenderer(
             st.setDefaultBufferSize(sourceWidth, sourceHeight)
             surfaceTexture = st
             renderer = OesRenderer()
+            if (osdOn) osdRenderer = OsdRenderer(osdLine)
             st.setOnFrameAvailableListener({
                 if (frameScheduled.compareAndSet(false, true)) {
                     handler?.post {
@@ -169,6 +175,26 @@ class GlVideoRenderer(
         done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
+    /** 运行中修改 OSD：只更新字幕纹理，不重建编码器/推流。 */
+    fun updateOsd(enabled: Boolean, line1: String) {
+        handler?.post {
+            osdOn = enabled
+            osdLine = line1
+            if (!enabled) {
+                osdRenderer?.release()
+                osdRenderer = null
+            } else {
+                val current = osdRenderer
+                if (current == null) {
+                    osdRenderer = OsdRenderer(line1)
+                } else {
+                    current.line1 = line1
+                }
+            }
+            Log.i(TAG, "osd update enabled=$enabled line1=$line1")
+        }
+    }
+
     private fun applyPreviewSurface() {
         val core = egl ?: return
         val surface = synchronized(this) { previewSurface }
@@ -189,6 +215,7 @@ class GlVideoRenderer(
         val enc = encoderEglSurface ?: return
         try {
             st.updateTexImage()
+            osdRenderer?.update()
             st.getTransformMatrix(texMatrix)
             if (!loggedMatrix) {
                 loggedMatrix = true
@@ -215,6 +242,12 @@ class GlVideoRenderer(
                 Log.i(TAG, "encoder viewport=${ev.x},${ev.y} ${ev.width}x${ev.height} imageAspect=$contentAspect fill=$currentFillMode")
             }
             r.drawViewport(textureId, finalMatrix, ev.x, ev.y, ev.width, ev.height)
+            osdRenderer?.let { osd ->
+                val rect = OsdGeometry.osdRect(
+                    OsdRect(0f, 0f, dstWidth.toFloat(), dstHeight.toFloat())
+                )
+                osd.draw(dstWidth, dstHeight, rect.x, rect.y, rect.width, rect.height)
+            }
             core.setPresentationTime(enc, st.timestamp)
             core.swap(enc)
 
@@ -229,6 +262,17 @@ class GlVideoRenderer(
                     }
                     val pv = VideoGeometry.viewport(contentAspect, pw, ph, currentFillMode)
                     r.drawViewport(textureId, finalMatrix, pv.x, pv.y, pv.width, pv.height)
+                    osdRenderer?.let { osd ->
+                        val output = OsdGeometry.previewOutputRect(
+                            contentAspect = contentAspect,
+                            targetAspect = dstWidth.toFloat() / dstHeight,
+                            previewW = pw.toFloat(),
+                            previewH = ph.toFloat(),
+                            mode = currentFillMode,
+                        )
+                        val rect = OsdGeometry.osdRect(output)
+                        osd.draw(pw, ph, rect.x, rect.y, rect.width, rect.height)
+                    }
                 }
                 core.swap(prev)
             }
@@ -277,6 +321,8 @@ class GlVideoRenderer(
                 }
                 renderer?.release()
                 renderer = null
+                osdRenderer?.release()
+                osdRenderer = null
                 egl?.release()
                 egl = null
             } catch (t: Throwable) {

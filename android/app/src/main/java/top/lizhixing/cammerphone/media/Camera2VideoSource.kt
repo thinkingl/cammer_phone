@@ -31,6 +31,8 @@ import kotlin.math.abs
 class Camera2VideoSource(
     private val context: Context,
     config: VideoConfig,
+    osdEnabled: Boolean = false,
+    osdLine1: String = "",
     private val hub: StreamHub,
     private val onLog: (String) -> Unit,
     private val onError: (String) -> Unit,
@@ -42,6 +44,10 @@ class Camera2VideoSource(
 
     @Volatile
     private var config: VideoConfig = config
+    @Volatile
+    private var osdEnabled: Boolean = osdEnabled
+    @Volatile
+    private var osdLine1: String = osdLine1
 
     private val thread = HandlerThread("cammer-camera")
     private var handler: Handler? = null
@@ -231,6 +237,13 @@ class Camera2VideoSource(
         }
     }
 
+    /** 运行中修改 OSD，不重建编码器、不重连推流。 */
+    fun updateOsd(enabled: Boolean, line1: String) {
+        osdEnabled = enabled
+        osdLine1 = line1
+        renderer?.updateOsd(enabled, line1)
+    }
+
     /** 只改画面几何（旋转/镜像/填充），不重建编码器、不重连推流。 */
     fun applyVideoConfig(video: VideoConfig) {
         handler?.post {
@@ -330,6 +343,8 @@ class Camera2VideoSource(
                     handler?.post { createSession(surface) }
                 },
                 onError = onError,
+                osdEnabled = osdEnabled,
+                osdLine1 = osdLine1,
             )
             renderer = gl
             gl.setPreviewSurface(previewSurface)

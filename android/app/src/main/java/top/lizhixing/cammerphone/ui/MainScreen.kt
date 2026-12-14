@@ -81,6 +81,7 @@ import top.lizhixing.cammerphone.config.GbConfig
 import top.lizhixing.cammerphone.config.GbTransport
 import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.TargetProtocol
+import top.lizhixing.cammerphone.media.OsdText
 import top.lizhixing.cammerphone.media.VideoGeometry
 import top.lizhixing.cammerphone.stream.StreamState
 import top.lizhixing.cammerphone.stream.TargetState
@@ -1132,6 +1133,11 @@ private fun ParamsTab(
     var showCustom by remember { mutableStateOf(false) }
     var customW by remember { mutableStateOf(v.width.toString()) }
     var customH by remember { mutableStateOf(v.height.toString()) }
+    var showOsd by remember { mutableStateOf(false) }
+    val osdDeviceName = config.targets.firstOrNull { it.protocol == TargetProtocol.GB28181 }
+        ?.gb?.deviceName
+        ?: config.targets.firstOrNull()?.name
+        ?: "CammerPhone"
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "输出分辨率 ${v.width}x${v.height}" +
@@ -1224,10 +1230,74 @@ private fun ParamsTab(
                 }
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("OSD 字幕", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (config.osd.enabled) {
+                        val first = config.osd.line1.ifBlank { osdDeviceName }
+                        "$first / 本地时间(ms)"
+                    } else {
+                        "已关闭"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebTextSecondary,
+                )
+            }
+            TextButton(onClick = { showOsd = true }) { Text("设置") }
+        }
         if (running) {
             Text("编码参数在推流中不可修改，停止后生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.weight(1f))
+    }
+
+    if (showOsd) {
+        AlertDialog(
+            onDismissRequest = { showOsd = false },
+            title = { Text("OSD 字幕") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("显示 OSD", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = config.osd.enabled,
+                            onCheckedChange = {
+                                onConfigChange(config.copy(osd = config.osd.copy(enabled = it)))
+                            },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = config.osd.line1,
+                        onValueChange = {
+                            onConfigChange(config.copy(osd = config.osd.copy(line1 = it)))
+                        },
+                        label = { Text("第一行字幕") },
+                        placeholder = { Text(osdDeviceName) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "留空使用设备名：$osdDeviceName",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                    Text(
+                        "第二行：本地时间 ${OsdText.TIME_PATTERN}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                    Text(
+                        "OSD 修改实时生效，不会重启推流",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebSuccess,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOsd = false }) { Text("关闭") }
+            },
+        )
     }
 
     if (showCustom) {

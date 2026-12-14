@@ -98,8 +98,12 @@ class MainActivity : ComponentActivity() {
         val localIp = remember { localIpAddress() }
 
         fun persist(newConfig: AppConfig) {
+            val oldOsd = config.osd
             config = newConfig
             store.save(newConfig)
+            if (newConfig.osd != oldOsd && (state.running || state.starting)) {
+                engine.updateOsd(newConfig.osd)
+            }
         }
 
         fun hasCamera() = ContextCompat.checkSelfPermission(

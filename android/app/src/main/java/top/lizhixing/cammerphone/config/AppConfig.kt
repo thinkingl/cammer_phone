@@ -83,6 +83,12 @@ data class VideoConfig(
             keyFrameIntervalSec != next.keyFrameIntervalSec
 }
 
+data class OsdConfig(
+    val enabled: Boolean = true,
+    /** 第一行 OSD；留空时使用 GB28181 设备名 */
+    val line1: String = "",
+)
+
 data class AudioConfig(
     val enabled: Boolean = true,
     val sampleRate: Int = 16000,
@@ -153,6 +159,7 @@ data class GbConfig(
 data class AppConfig(
     val video: VideoConfig = VideoConfig(),
     val audio: AudioConfig = AudioConfig(),
+    val osd: OsdConfig = OsdConfig(),
     val targets: List<PushTarget> = listOf(
         PushTarget(),
         PushTarget(id = "gb28181", name = "GB28181", protocol = TargetProtocol.GB28181),
@@ -187,6 +194,10 @@ object ConfigCodec {
             put("channels", config.audio.channels)
             put("bitrateKbps", config.audio.bitrateKbps)
         })
+        root.put("osd", JSONObject().apply {
+            put("enabled", config.osd.enabled)
+            put("line1", config.osd.line1)
+        })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
                 put(JSONObject().apply {
@@ -215,6 +226,7 @@ object ConfigCodec {
             val root = JSONObject(raw)
             val v = root.optJSONObject("video")
             val a = root.optJSONObject("audio")
+            val osdJson = root.optJSONObject("osd")
             val hasTargets = root.has("targets")
             val arr = root.optJSONArray("targets")
             val targets = mutableListOf<PushTarget>()
@@ -299,6 +311,10 @@ object ConfigCodec {
                     sampleRate = a?.optInt("sampleRate", 16000) ?: 16000,
                     channels = a?.optInt("channels", 1) ?: 1,
                     bitrateKbps = a?.optInt("bitrateKbps", 48) ?: 48,
+                ),
+                osd = OsdConfig(
+                    enabled = osdJson?.optBoolean("enabled", true) ?: true,
+                    line1 = osdJson?.optString("line1", "") ?: "",
                 ),
                 targets = targets,
             )

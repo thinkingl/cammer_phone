@@ -13,6 +13,8 @@ import top.lizhixing.cammerphone.media.NalUtil
 import top.lizhixing.cammerphone.media.StreamHub
 import top.lizhixing.cammerphone.media.TrackType
 import top.lizhixing.cammerphone.media.VideoCodecConfig
+import top.lizhixing.cammerphone.recording.RecordingManager
+import top.lizhixing.cammerphone.recording.RecordingSegment
 import top.lizhixing.cammerphone.stream.TargetState
 import top.lizhixing.cammerphone.stream.TargetStatus
 import java.net.InetAddress
@@ -37,6 +39,7 @@ class Gb28181Client(
     private val onLog: (String) -> Unit,
     private val targetId: String = "gb28181",
     private val targetName: String = "GB28181",
+    private val recording: RecordingManager? = null,
 ) {
     private companion object {
         const val TAG = "Gb28181"
@@ -70,6 +73,8 @@ class Gb28181Client(
     private var lifecycle: Thread? = null
     private var media: GbMediaSession? = null
     private var talkback: GbTalkbackSession? = null
+    @Volatile
+    private var playback: GbPlaybackSession? = null
     @Volatile
     private var pendingBroadcastAckCallId: String? = null
     @Volatile
@@ -505,7 +510,8 @@ class Gb28181Client(
                     "DeviceInfo" -> sendDeviceInfo(t, querySn)
                     "DeviceStatus" -> sendDeviceStatus(t, querySn)
                     "ConfigDownload" -> sendBasicParam(t, querySn)
-                    "DeviceControl" -> sendControlAck(t, querySn)
+                    "DeviceControl" -> sendControlAck(t, querySn, msg.body)
+                    "RecordInfo" -> sendRecordInfo(t, querySn, msg.body)
                     "Broadcast" -> Thread({
                         handleBroadcast(t, msg)
                     }, "gb-broadcast").apply { isDaemon = true; start() }
@@ -518,9 +524,11 @@ class Gb28181Client(
                 sendResponse(t, msg, 200, "", null)
                 talkback?.stop()
                 talkback = null
+                playback?.stop()
+                playback = null
                 clearMedia()
                 saveState()
-                report(TargetState.STREAMING, "在线，平台停止点播/对讲")
+                report(TargetState.STREAMING, "在线，平台停止点播/对讲/回放")
             }
             "OPTIONS" -> sendResponse(t, msg, 200, "", null)
             "SUBSCRIBE" -> {
@@ -535,6 +543,10 @@ class Gb28181Client(
 
     private fun handleInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, port: Int) {
         val sdp = msg.body
+        if (Regex("(?im)^s=Playback\\s*$").containsMatchIn(sdp)) {
+            handlePlaybackInvite(t, msg, addr, sdp)
+            return
+        }
         val talkbackOffer = parseTalkbackOffer(sdp)
         if (talkbackOffer != null) {
             handleTalkbackInvite(t, msg, addr, port, talkbackOffer)
@@ -898,12 +910,204 @@ class Gb28181Client(
         sendXml(body)
     }
 
-    private fun sendControlAck(t: SipTransport, querySn: String) {
-        val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
+    private fun sendControlAck(t: SipTransport, querySn: String, body: String) {
+        val vcr = Regex("<VCR>(.*?)</VCR>", RegexOption.DOT_MATCHES_ALL).find(body)
+        if (vcr != null) {
+            val v = vcr.groupValues[1]
+            val cmd = tagValue(v, "Cmd") ?: ""
+            val seekTime = parseGbTime(tagValue(v, "SeekTime"))
+            val scale = tagValue(v, "Scale")?.toDoubleOrNull()
+            val session = playback
+            val ok = session?.vcr(cmd, seekTime, scale) == true
+            val result = if (ok) "OK" else "Error"
+            val response = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
+                "<Response><CmdType>DeviceControl</CmdType><SN>$querySn</SN>" +
+                "<DeviceID>${config.deviceId}</DeviceID><Result>$result</Result></Response>"
+            sendXml(response)
+            onLog("GB28181 VCR $cmd -> $result")
+            return
+        }
+        val generic = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>DeviceControl</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<Result>OK</Result></Response>"
+        sendXml(generic)
+    }
+
+    private fun sendRecordInfo(t: SipTransport, querySn: String, body: String) {
+        val rm = recording
+        val queryDevice = tagValue(body, "DeviceID")?.substringBefore("@")?.trim()
+        if (queryDevice != null && queryDevice.isNotBlank() &&
+            queryDevice != config.channelId && queryDevice != config.deviceId
+        ) {
+            onLog("GB28181 RecordInfo 忽略非本机通道 $queryDevice")
+            sendRecordInfoResponse(querySn, emptyList())
+            return
+        }
+        if (rm == null) {
+            sendRecordInfoResponse(querySn, emptyList())
+            return
+        }
+        val start = parseGbTime(tagValue(body, "StartTime")) ?: 0L
+        val end = parseGbTime(tagValue(body, "EndTime")) ?: System.currentTimeMillis()
+        val type = (tagValue(body, "Type") ?: "all").lowercase(Locale.US)
+        val records = rm.query(start, end).filter {
+            type == "all" || type.isBlank() || it.type == type
+        }.take(200)
+        sendRecordInfoResponse(querySn, records)
+        onLog("GB28181 RecordInfo 应答：${records.size} 条")
+    }
+
+    private fun sendRecordInfoResponse(querySn: String, records: List<RecordingSegment>) {
+        val items = StringBuilder()
+        for (r in records) {
+            val start = formatGbTime(r.startWallMs)
+            val end = formatGbTime(r.endWallMs)
+            items.append(
+                "<Item><DeviceID>${config.channelId}</DeviceID>" +
+                    "<Name>${xml(r.id)}</Name><FilePath>${xml(r.id)}</FilePath>" +
+                    "<RecordID>${xml(r.id)}</RecordID>" +
+                    "<Address>${localIp}</Address><StartTime>$start</StartTime><EndTime>$end</EndTime>" +
+                    "<Secrecy>0</Secrecy><Type>${r.type}</Type>" +
+                    "<RecorderID>${config.deviceId}</RecorderID></Item>"
+            )
+        }
+        val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
+            "<Response><CmdType>RecordInfo</CmdType><SN>$querySn</SN>" +
+            "<DeviceID>${config.deviceId}</DeviceID><Name>${xml(config.deviceName)}</Name>" +
+            "<SumNum>${records.size}</SumNum><RecordList Num=\"${records.size}\">$items</RecordList></Response>"
         sendXml(body)
     }
+
+    private fun handlePlaybackInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, sdp: String) {
+        val rm = recording
+        if (rm == null) {
+            onLog("GB28181 回放：本机未启用录像")
+            sendResponse(t, msg, 404, "", null)
+            return
+        }
+        val mediaIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(sdp)?.groupValues?.getOrNull(1)?.trim()
+            ?: addr.hostAddress
+        val mLine = Regex("m=video\\s+(\\d+)\\s+([^\\s]+)").find(sdp)
+        if (mLine == null) {
+            onLog("GB28181 回放：SDP 缺少 m=video")
+            sendResponse(t, msg, 488, "", null)
+            return
+        }
+        val mediaPort = mLine.groupValues[1].toIntOrNull() ?: 0
+        if (mLine.groupValues[2].contains("TCP", true)) {
+            onLog("GB28181 回放：TCP 媒体暂不支持")
+            sendResponse(t, msg, 488, "", null)
+            return
+        }
+        val uLine = Regex(
+            "(?m)^u=([^:\\r\\n]+):(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}):" +
+                "(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})\\s*$"
+        ).find(sdp)
+        if (uLine == null) {
+            onLog("GB28181 回放：SDP 缺少出回放时间 u= 行")
+            sendResponse(t, msg, 400, "", null)
+            return
+        }
+        val channel = uLine.groupValues[1].substringBefore("@").trim()
+        if (channel != config.channelId && channel != config.deviceId) {
+            onLog("GB28181 回放：通道不匹配 $channel")
+            sendResponse(t, msg, 404, "", null)
+            return
+        }
+        val start = parseGbTime(uLine.groupValues[2])
+        val end = parseGbTime(uLine.groupValues[3])
+        if (start == null || end == null || end <= start) {
+            onLog("GB28181 回放：时间范围非法")
+            sendResponse(t, msg, 400, "", null)
+            return
+        }
+        if (rm.query(start, end).isEmpty()) {
+            onLog("GB28181 回放：该时间段没有录像")
+            sendResponse(t, msg, 404, "", null)
+            return
+        }
+        if (playback?.isRunning == true) {
+            onLog("GB28181 回放：已有回放会话，拒绝新 INVITE")
+            sendResponse(t, msg, 486, "", null)
+            return
+        }
+        playback?.stop()
+        playback = null
+        val ssrc = Regex("y=(\\d+)").find(sdp)?.groupValues?.getOrNull(1)?.toLongOrNull()?.toInt()
+            ?: Random.nextInt()
+        var holder: GbPlaybackSession? = null
+        val session = try {
+            GbPlaybackSession(
+                config = config,
+                destIp = mediaIp ?: addr.hostAddress,
+                destPort = mediaPort,
+                ssrc = ssrc,
+                recording = rm,
+                startWallMs = start,
+                endWallMs = end,
+                onLog = onLog,
+            ) { error ->
+                if (playback === holder) {
+                    playback = null
+                    if (error != null) onLog("GB28181 回放结束：$error")
+                    report(TargetState.STREAMING, "在线")
+                }
+            }
+        } catch (e: Throwable) {
+            onLog("GB28181 回放创建失败：${e.message}")
+            sendResponse(t, msg, 500, "", null)
+            return
+        }
+        holder = session
+        playback = session
+        val answer = buildPlaybackSdp(
+            mediaPort = session.localPort,
+            ssrc = ssrc,
+            channel = channel,
+            start = uLine.groupValues[2],
+            end = uLine.groupValues[3],
+        )
+        sendResponse(t, msg, 200, answer, "application/sdp")
+        session.start()
+        report(TargetState.STREAMING, "在线 · 回放 ${uLine.groupValues[2]}")
+        onLog("GB28181 回放：${mediaIp ?: addr.hostAddress}:$mediaPort ssrc=$ssrc")
+    }
+
+    private fun buildPlaybackSdp(mediaPort: Int, ssrc: Int, channel: String, start: String, end: String): String = buildString {
+        val answerIp = publicIp ?: localIp
+        append("v=0\r\n")
+        append("o=${config.deviceId} 0 0 IN IP4 $answerIp\r\n")
+        append("s=Playback\r\n")
+        append("c=IN IP4 $answerIp\r\n")
+        append("t=0 0\r\n")
+        append("m=video $mediaPort RTP/AVP 96\r\n")
+        append("a=sendonly\r\n")
+        append("a=rtpmap:96 PS/90000\r\n")
+        append("y=$ssrc\r\n")
+        append("u=$channel:$start:$end\r\n")
+    }
+
+    private fun tagValue(xml: String, tag: String): String? =
+        Regex("<$tag>(.*?)</$tag>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim()
+
+    private fun parseGbTime(value: String?): Long? {
+        if (value.isNullOrBlank()) return null
+        return runCatching {
+            val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+            f.isLenient = false
+            f.parse(value)?.time
+        }.getOrNull()
+    }
+
+    private fun formatGbTime(ms: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(ms))
+
+    private fun xml(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
 
     private fun report(state: TargetState, detail: String) {
         lastStatus = lastStatus.copy(state = state, detail = detail)

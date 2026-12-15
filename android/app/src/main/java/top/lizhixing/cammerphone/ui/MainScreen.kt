@@ -118,6 +118,7 @@ fun MainScreen(
     onCycleFillMode: () -> Unit,
     onResetOrientation: () -> Unit,
     onTakePhoto: () -> Unit,
+    onRecordingToggle: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
     onPreviewView: (TextureView?) -> Unit,
 ) {
@@ -172,6 +173,7 @@ fun MainScreen(
                     onCycleFillMode = onCycleFillMode,
                     onResetOrientation = onResetOrientation,
                     onTakePhoto = onTakePhoto,
+                    onRecordingToggle = onRecordingToggle,
                     onPreviewView = onPreviewView,
                 )
                 1 -> TargetsTab(config, state, onTargetsChanged)
@@ -231,6 +233,7 @@ private fun PreviewTab(
     onCycleFillMode: () -> Unit,
     onResetOrientation: () -> Unit,
     onTakePhoto: () -> Unit,
+    onRecordingToggle: () -> Unit,
     onPreviewView: (TextureView?) -> Unit,
 ) {
     var showCalibration by remember { mutableStateOf(false) }
@@ -327,6 +330,35 @@ private fun PreviewTab(
                 modifier = Modifier.weight(1f).height(50.dp),
                 shape = RoundedCornerShape(8.dp),
             ) { Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置") }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onRecordingToggle,
+                enabled = state.running || state.starting || state.recording,
+                modifier = Modifier.weight(1f).height(44.dp),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = if (state.recording) WebError else WebPrimary,
+                ),
+            ) {
+                Text(if (state.recording) "停止录像" else "开始录像")
+            }
+            Column(Modifier.weight(1.6f)) {
+                Text(
+                    when {
+                        state.recording ->
+                            "录像中 ${formatUptime(state.recordingSeconds)} · ${formatBytes(state.recordingBytes)}"
+                        !state.running -> "开始推流后可录像"
+                        else -> "录像未开启"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.recording) WebError else WebTextSecondary,
+                )
+                state.recordingError?.let {
+                    Text("录像错误: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
@@ -1135,11 +1167,15 @@ private fun ParamsTab(
     var customW by remember { mutableStateOf(v.width.toString()) }
     var customH by remember { mutableStateOf(v.height.toString()) }
     var showOsd by remember { mutableStateOf(false) }
+    var showRecording by remember { mutableStateOf(false) }
     val osdDeviceName = config.targets.firstOrNull { it.protocol == TargetProtocol.GB28181 }
         ?.gb?.deviceName
         ?: config.targets.firstOrNull()?.name
         ?: "CammerPhone"
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
             "输出分辨率 ${v.width}x${v.height}" +
                 if (state.running) "（内容旋转 ${state.rotationDeg}°）" else "",
@@ -1260,6 +1296,26 @@ private fun ParamsTab(
             }
             TextButton(onClick = { showOsd = true }) { Text("设置") }
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("本地录像", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (state.recording) {
+                        "录像中 ${formatUptime(state.recordingSeconds)} · " +
+                            "${formatBytes(state.recordingBytes)} · ${state.recordingSegments} 段"
+                    } else {
+                        "上限 ${config.recording.maxSizeMb / 1024}GB · " +
+                            "片段 ${config.recording.segmentSeconds}s · 循环覆盖"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.recording) WebError else WebTextSecondary,
+                )
+                state.recordingError?.let {
+                    Text("录像错误: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            TextButton(onClick = { showRecording = true }) { Text("设置") }
+        }
         if (running) {
             Text(
                 "分辨率/帧率/码率/画面方向实时生效，不重启推流；音频参数需停止后修改",
@@ -1267,7 +1323,7 @@ private fun ParamsTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(8.dp))
     }
 
     if (showOsd) {
@@ -1330,6 +1386,98 @@ private fun ParamsTab(
             },
             confirmButton = {
                 TextButton(onClick = { showOsd = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showRecording) {
+        var recPath by remember(config.recording.directory) { mutableStateOf(config.recording.directory) }
+        var recMaxMb by remember(config.recording.maxSizeMb) { mutableStateOf(config.recording.maxSizeMb.toString()) }
+        var recSegment by remember(config.recording.segmentSeconds) { mutableStateOf(config.recording.segmentSeconds.toString()) }
+        var recAuto by remember(config.recording.autoStart) { mutableStateOf(config.recording.autoStart) }
+        AlertDialog(
+            onDismissRequest = { showRecording = false },
+            title = { Text("本地录像") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = recPath,
+                        onValueChange = { recPath = it },
+                        label = { Text("录像目录") },
+                        placeholder = { Text("留空使用默认目录") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "默认目录：App 外部文件目录/recordings；自定义路径必须绝对、可写。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = recMaxMb,
+                            onValueChange = { recMaxMb = it.filter(Char::isDigit).take(7) },
+                            label = { Text("最大空间(MB)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = recSegment,
+                            onValueChange = { recSegment = it.filter(Char::isDigit).take(4) },
+                            label = { Text("片段秒数") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        "当前占用 ${formatBytes(state.recordingBytes)} · ${state.recordingSegments} 个片段" +
+                            if (state.recording) "（录像中）" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
+                    if (!config.audio.enabled) {
+                        Text(
+                            "音频未开启，录像只会保存视频；需要音视频请先在参数页开启采集音频。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WebWarning,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("开始推流时自动录像", modifier = Modifier.weight(1f))
+                        Switch(checked = recAuto, onCheckedChange = { recAuto = it })
+                    }
+                    if (running) {
+                        Text(
+                            "修改路径会重启录像；容量/片段时长在下一次切换或清理时生效。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WebTextSecondary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val maxMb = recMaxMb.toIntOrNull()?.coerceIn(256, 1_048_576)
+                        ?: config.recording.maxSizeMb
+                    val seg = recSegment.toIntOrNull()?.coerceIn(10, 3600)
+                        ?: config.recording.segmentSeconds
+                    onConfigChange(
+                        config.copy(
+                            recording = config.recording.copy(
+                                directory = recPath.trim(),
+                                maxSizeMb = maxMb,
+                                segmentSeconds = seg,
+                                autoStart = recAuto,
+                            )
+                        )
+                    )
+                    showRecording = false
+                }) { Text("应用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecording = false }) { Text("取消") }
             },
         )
     }
@@ -1579,6 +1727,15 @@ private fun formatUptime(sec: Long): String {
     val m = (sec % 3600) / 60
     val s = sec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+private fun formatBytes(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return when {
+        mb >= 1024 -> "%.1fGB".format(mb / 1024.0)
+        mb >= 1 -> "%.0fMB".format(mb)
+        else -> "${bytes}B"
+    }
 }
 
 

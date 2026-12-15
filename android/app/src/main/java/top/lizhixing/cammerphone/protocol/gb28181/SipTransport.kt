@@ -31,23 +31,27 @@ internal class UdpSipTransport(
     preferredPort: Int = 0,
 ) : SipTransport {
     private val running = AtomicBoolean(true)
-    private val socket = DatagramSocket(null)
+    private lateinit var socket: DatagramSocket
 
     init {
-        socket.reuseAddress = true
+        // 不要复用 5060：多个 GB28181 目标必须各自绑定独立端口，
+        // 否则平台的 MESSAGE/INVITE 可能被另一个目标的 socket 收走。
         val candidates = buildList {
             if (preferredPort > 0) add(preferredPort)
             add(5060)
             add(0)
         }.distinct()
-        var bound = false
+        var selected: DatagramSocket? = null
         for (port in candidates) {
-            if (runCatching { socket.bind(InetSocketAddress(port)) }.isSuccess) {
-                bound = true
+            val candidate = DatagramSocket(null)
+            candidate.reuseAddress = false
+            if (runCatching { candidate.bind(InetSocketAddress(port)) }.isSuccess) {
+                selected = candidate
                 break
             }
+            runCatching { candidate.close() }
         }
-        check(bound) { "UDP SIP bind failed" }
+        socket = selected ?: error("UDP SIP bind failed")
     }
 
     override val localPort: Int get() = socket.localPort

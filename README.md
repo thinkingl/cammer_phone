@@ -143,11 +143,13 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 - [`docs/performance.md`](docs/performance.md)
 
-## 录像（设计中）
+## 本地录像
 
-本地录像、循环覆盖、GB28181 RecordInfo / Playback / VCR 的设计（评审通过后开发）：
-
-- [`docs/recording.md`](docs/recording.md)
+- 预览页录像开关，参数页配置录像目录、最大占用空间、片段时长
+- 录像音视频（H.264 + AAC），分段落盘，超过容量循环覆盖最旧片段
+- GB28181 录像查询（RecordInfo）、历史回放（Playback INVITE / PS/RTP）、VCR（Pause/Resume/Seek/Scale/Fast/Stop）
+- 录像独立于 GB28181，多 GB 目标共用同一份录像；空间不足时录像优先，必要时终止回放并删除片段
+- 设计、实现与自测记录：[`docs/recording.md`](docs/recording.md)
 
 ## OSD 字幕
 

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
         fun persist(newConfig: AppConfig) {
             val oldOsd = config.osd
             val oldVideo = config.video
+            val oldRecording = config.recording
             config = newConfig
             store.save(newConfig)
             if (newConfig.osd != oldOsd && (state.running || state.starting)) {
@@ -108,6 +109,9 @@ class MainActivity : ComponentActivity() {
             // 视频参数（分辨率/帧率/码率/GOP/画面几何）运行中实时应用，不重启推流
             if (newConfig.video != oldVideo && (state.running || state.starting)) {
                 engine.updateVideoTransform(newConfig.video)
+            }
+            if (newConfig.recording != oldRecording && (state.running || state.starting)) {
+                engine.updateRecordingConfig(newConfig.recording)
             }
         }
 
@@ -198,6 +202,9 @@ class MainActivity : ComponentActivity() {
                 persist(updated)
             },
             onTakePhoto = ::takePhoto,
+            onRecordingToggle = {
+                if (state.recording) engine.setRecording(false) else engine.setRecording(true)
+            },
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
             onPreviewView = { view -> previewView = view },
         )

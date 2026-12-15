@@ -183,10 +183,24 @@ data class GbConfig(
     val rtpMtu: Int = 1200,
 )
 
+data class RecordingConfig(
+    /** 空 = 默认 App 外部目录/recordings */
+    val directory: String = "",
+    /** 最大占用空间（MB） */
+    val maxSizeMb: Int = 8192,
+    /** 单片段时长（秒） */
+    val segmentSeconds: Int = 60,
+    /** 至少保留的设备可用空间（MB） */
+    val minFreeMb: Int = 256,
+    /** 开始推流时自动开始录像 */
+    val autoStart: Boolean = false,
+)
+
 data class AppConfig(
     val video: VideoConfig = VideoConfig(),
     val audio: AudioConfig = AudioConfig(),
     val osd: OsdConfig = OsdConfig(),
+    val recording: RecordingConfig = RecordingConfig(),
     val targets: List<PushTarget> = listOf(
         PushTarget(),
         PushTarget(id = "gb28181", name = "GB28181", protocol = TargetProtocol.GB28181),
@@ -226,6 +240,13 @@ object ConfigCodec {
             put("line1", config.osd.line1)
             put("perfEnabled", config.osd.perfEnabled)
         })
+        root.put("recording", JSONObject().apply {
+            put("directory", config.recording.directory)
+            put("maxSizeMb", config.recording.maxSizeMb)
+            put("segmentSeconds", config.recording.segmentSeconds)
+            put("minFreeMb", config.recording.minFreeMb)
+            put("autoStart", config.recording.autoStart)
+        })
         root.put("targets", JSONArray().apply {
             config.targets.forEach { t ->
                 put(JSONObject().apply {
@@ -255,6 +276,7 @@ object ConfigCodec {
             val v = root.optJSONObject("video")
             val a = root.optJSONObject("audio")
             val osdJson = root.optJSONObject("osd")
+            val recJson = root.optJSONObject("recording")
             val hasTargets = root.has("targets")
             val arr = root.optJSONArray("targets")
             val targets = mutableListOf<PushTarget>()
@@ -344,6 +366,13 @@ object ConfigCodec {
                     enabled = osdJson?.optBoolean("enabled", true) ?: true,
                     line1 = osdJson?.optString("line1", "") ?: "",
                     perfEnabled = osdJson?.optBoolean("perfEnabled", false) ?: false,
+                ),
+                recording = RecordingConfig(
+                    directory = recJson?.optString("directory", "") ?: "",
+                    maxSizeMb = recJson?.optInt("maxSizeMb", 8192) ?: 8192,
+                    segmentSeconds = recJson?.optInt("segmentSeconds", 60) ?: 60,
+                    minFreeMb = recJson?.optInt("minFreeMb", 256) ?: 256,
+                    autoStart = recJson?.optBoolean("autoStart", false) ?: false,
                 ),
                 targets = targets,
             )

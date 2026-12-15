@@ -1,6 +1,6 @@
 # 本地录像与 GB28181 回放设计
 
-- 状态：**设计评审中，未实现**
+- 状态：**已实现**
 - 日期：2026-12-15
 - 目标版本：下一版
 
@@ -515,7 +515,7 @@ class PlaybackClock {
     }
 
     fun dueNs(ptsUs: Long): Long =
-        baseWallNs + ((ptsUs - basePtsUs) * 1_000_000_000L / speed).toLong()
+        baseWallNs + ((ptsUs - basePtsUs) * 1_000L / speed).toLong()  // us -> ns
 }
 ```
 
@@ -677,3 +677,66 @@ Control        → PlaybackSession.pause/resume/seek/scale
 6. 音频关闭时：视频-only 并提示（推荐），还是录像时强制开启音频（需要重启音频管线）？
 7. RecordInfo 是否包含**正在写入的当前片段**（推荐包含，EndTime=最后有效帧时间）？
 8. 多 GB 服务器并发回放上限（建议 4）和同一目标单回放（推荐）？
+
+
+## 14. 实现与自测记录（2026-12-15）
+
+### 14.1 代码落点
+
+- `recording/RecordingFormat.kt`：`.rec` header/record、`.idx` 读写
+- `recording/RecordingSegment.kt`：`SegmentWriter`、`SegmentReader`、`RecordingSequenceReader`
+- `recording/RecordingManager.kt`：录像会话、循环覆盖、Catalog、崩溃恢复、播放 reader 管理
+- `protocol/gb28181/GbPlaybackSession.kt`：回放时钟、PS/RTP、Seek/Pause/Resume/Scale/Stop
+- `protocol/gb28181/Gb28181Client.kt`：RecordInfo 查询、Playback INVITE、VCR DeviceControl
+- `protocol/gb28181/AdtsUtil.kt`：AAC raw → ADTS
+- `StreamEngine` / `StreamState` / `MainScreen` / `MainActivity`：录像开关、配置、状态和进度
+- `Camera...` 不再涉及；录像通过 `StreamHub` 的 `FrameSink` 消费编码帧
+
+实现时对设计的落地调整：
+
+- `.rec` header 使用固定二进制布局而不是 JSON（不依赖 org.json，便于单测和崩溃恢复）；
+  `.idx` 额外保存 `endWallMs`，启动恢复无需扫描整个文件。
+- GB 目标多路时，UDP SIP 不再复用 5060，各自绑定独立端口，避免 MESSAGE/INVITE 被其它目标抢收。
+- 未开启自动录像时，StreamEngine 启动也会加载录像目录，保证 GB RecordInfo/回放能查到历史录像。
+- 录像写入线程每秒检查容量/磁盘剩余空间，空间不足时执行录像优先回收或停止录像。
+- 回放时钟修正：PTS 单位是微秒，转换为纳秒使用 `* 1000`，避免第二帧后等待约 23 天。
+
+### 14.2 本地录像自测
+
+平板 720p Auto / 30fps，音频 16kHz 单声道，10s 片段：
+
+- 生成 4 个 `.rec` + `.idx`；
+- 每个 `.rec` header：`flags=1`（audio）、`1280x720@30`、`audio=16000Hz/1ch`、ASC 2 字节；
+- 一个 10s 片段解析出 video 270 帧、audio 141 帧、9 个关键帧索引；
+- 循环覆盖测试：上限 3MB、10s 片段，持续录像后只剩下最新 2 个片段，日志出现
+  `录像空间回收：删除 rec_...`。
+
+### 14.3 GB28181 自测（本地 mock 平台）
+
+使用独立 mock SIP/RTP 平台 + 第二个 GB 目标：
+
+- RecordInfo 查询返回历史片段列表（过滤了 0 时长片段）；
+- Playback INVITE（`s=Playback`、`u=channel:start:end`）返回 200 SDP；
+- 收到 PS/RTP 共约 995KB，`ffprobe` 同时识别：
+  - H.264 1280×720
+  - AAC 16000Hz 单声道
+- VCR 命令均返回 `Result=OK`：
+  - Pause 后 RTP 增量约为 0
+  - Resume 恢复发送
+  - Seek 后 RTP 继续
+  - Scale=2 时发送速率明显加快
+  - Stop 结束回放
+- 录像优先回收触发时，回放日志为 `录像片段已被覆盖`，录像继续。
+- 多个 GB 目标各自绑定独立 SIP 端口，mock 平台和真实平台同时在线。
+
+### 14.4 单元测试
+
+- `RecordingFormatTest`：分段 roundtrip、音视频/关键帧索引、Seek 关键帧定位、跨片段串联、损坏尾部忽略；
+- `PtsClockTest`、`VideoRotationTest`、`PerfTextTest`、`OsdGeometryTest`、`VideoConfigTest` 等现有测试全部通过；
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 通过。
+
+### 14.5 已知限制
+
+- Bwd 倒放拒绝；Seek 从关键帧开始，实际起点最多提前一个 GOP。
+- 音频关闭时录像只有视频；`PsMuxer` 目前 PSM 仍声明音频 PID（无音频 PES），待后续加纯视频 PSM。
+- 同一 GB 目标同时只允许一个回放会话；不同目标可并行，全局上限逻辑预留。

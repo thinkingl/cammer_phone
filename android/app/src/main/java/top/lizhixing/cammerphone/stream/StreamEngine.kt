@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
 import top.lizhixing.cammerphone.config.OsdConfig
 import top.lizhixing.cammerphone.config.PushTarget
+import top.lizhixing.cammerphone.config.RecordingConfig
 import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.config.VideoConfig
 import top.lizhixing.cammerphone.media.AacEncoder
@@ -19,6 +20,7 @@ import top.lizhixing.cammerphone.media.OsdText
 import top.lizhixing.cammerphone.media.PerfMetrics
 import top.lizhixing.cammerphone.media.PerfSampler
 import top.lizhixing.cammerphone.media.StreamHub
+import top.lizhixing.cammerphone.recording.RecordingManager
 import top.lizhixing.cammerphone.protocol.RtspPushClient
 import top.lizhixing.cammerphone.protocol.gb28181.Gb28181Client
 import java.text.SimpleDateFormat
@@ -40,6 +42,7 @@ class StreamEngine(private val context: Context) {
     private val targetLock = Any()
     private val statuses = ConcurrentHashMap<String, TargetStatus>()
     private val perfSampler = PerfSampler(context)
+    private val recordingManager = RecordingManager(context) { message -> log(message) }
     private var statsThread: Thread? = null
     private var startedAt = 0L
     @Volatile
@@ -137,6 +140,13 @@ class StreamEngine(private val context: Context) {
             }
         }
 
+        // 未开启自动录像时也要加载已有录像目录，GB 才能查询/回放到之前的录像
+        recordingManager.configure(config.recording)
+        recordingManager.initialize()
+        if (config.recording.autoStart) {
+            recordingManager.start(h, config.recording, "time")
+        }
+
         val enabled = config.targets.filter { it.enabled }
         if (enabled.isEmpty()) log("没有启用的推流目标")
         for (t in enabled) startTarget(t, h)
@@ -147,6 +157,7 @@ class StreamEngine(private val context: Context) {
 
     fun stop() {
         mainHandler.removeCallbacksAndMessages(null)
+        recordingManager.stop()
         if (!running.getAndSet(false)) return
         synchronized(targetLock) {
             rtspClients.values.forEach { runCatching { it.stop() } }
@@ -169,6 +180,11 @@ class StreamEngine(private val context: Context) {
                 uptimeSec = 0,
                 actualFps = 0,
                 sentKbps = 0,
+                recording = false,
+                recordingSeconds = 0,
+                recordingBytes = 0,
+                recordingSegments = 0,
+                recordingError = null,
                 targets = it.targets.map { t -> t.copy(state = TargetState.STOPPED, detail = "已停止") },
             )
         }
@@ -184,6 +200,58 @@ class StreamEngine(private val context: Context) {
         currentConfig = currentConfig.copy(osd = osd)
         if (!running.get()) return
         camera?.updateOsd(osd.enabled, resolveOsdLine1(currentConfig), osd.perfEnabled)
+    }
+
+    /** 手动开始/停止录像；要求推流管线已运行。 */
+    fun setRecording(enabled: Boolean): Boolean {
+        if (!enabled) {
+            recordingManager.stop()
+            publishRecordingState()
+            return true
+        }
+        val h = hub
+        if (!running.get() || h == null) {
+            log("请先开始推流再录像")
+            publishRecordingState()
+            return false
+        }
+        val ok = recordingManager.start(h, currentConfig.recording, "manual")
+        publishRecordingState()
+        return ok
+    }
+
+    /** 路径变化时重启录像；容量/片段时长变化下一次清理/切换生效。 */
+    fun updateRecordingConfig(newConfig: RecordingConfig) {
+        currentConfig = currentConfig.copy(recording = newConfig)
+        val dirChanged = recordingManager.configure(newConfig)
+        if (recordingManager.isRunning && dirChanged) {
+            val h = hub
+            recordingManager.stop()
+            if (h != null && running.get()) {
+                recordingManager.start(h, newConfig, "manual")
+            }
+        } else if (dirChanged && !recordingManager.isRunning) {
+            recordingManager.initialize()
+        }
+        publishRecordingState()
+    }
+
+    private fun publishRecordingState() {
+        val status = recordingManager.status()
+        val seconds = if (status.startedAtMs > 0) {
+            ((System.currentTimeMillis() - status.startedAtMs) / 1000).coerceAtLeast(0)
+        } else {
+            0L
+        }
+        _state.update {
+            it.copy(
+                recording = status.running,
+                recordingSeconds = seconds,
+                recordingBytes = status.bytes,
+                recordingSegments = status.segments,
+                recordingError = status.error,
+            )
+        }
     }
 
     private fun resolveOsdLine1(config: AppConfig): String =
@@ -277,6 +345,7 @@ class StreamEngine(private val context: Context) {
                     onLog = ::log,
                     targetId = t.id,
                     targetName = t.name,
+                    recording = recordingManager,
                 )
                 gbClients[t.id] = client
                 client.start()
@@ -343,6 +412,12 @@ class StreamEngine(private val context: Context) {
                 val perf = perfSampler.sample()
                 val online = statuses.values.count { it.state == TargetState.STREAMING }
                 val total = currentConfig.targets.count { it.enabled }
+                val recStatus = recordingManager.status()
+                val recSeconds = if (recStatus.startedAtMs > 0) {
+                    ((now - recStatus.startedAtMs) / 1000).coerceAtLeast(0)
+                } else {
+                    0L
+                }
                 _state.update {
                     it.copy(
                         width = vc?.width ?: it.width,
@@ -355,6 +430,11 @@ class StreamEngine(private val context: Context) {
                         uptimeSec = uptime,
                         actualFps = actualFps,
                         sentKbps = kbps,
+                        recording = recStatus.running,
+                        recordingSeconds = recSeconds,
+                        recordingBytes = recStatus.bytes,
+                        recordingSegments = recStatus.segments,
+                        recordingError = recStatus.error,
                         targets = sortedStatuses(),
                     )
                 }

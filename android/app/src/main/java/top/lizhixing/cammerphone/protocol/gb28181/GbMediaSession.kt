@@ -66,7 +66,7 @@ class GbMediaSession(
         if (!running.get()) return
         if (frame.track == TrackType.AUDIO) {
             val asc = hub.audioConfig ?: return
-            val adts = adts(frame.data, asc.sampleRate, asc.channels)
+            val adts = AdtsUtil.wrap(frame.data, asc.sampleRate, asc.channels)
             if (audio.size > 50) audio.poll()
             audio.offer(adts to (frame.ptsUs * 90 / 1000L))
         } else {
@@ -157,22 +157,4 @@ class GbMediaSession(
         }
     }
 
-    private fun adts(aac: ByteArray, sampleRate: Int, channels: Int): ByteArray {
-        val freqIndex = when (sampleRate) {
-            96000 -> 0; 88200 -> 1; 64000 -> 2; 48000 -> 3
-            44100 -> 4; 32000 -> 5; 24000 -> 6; 22050 -> 7
-            16000 -> 8; 12000 -> 9; 11025 -> 10; 8000 -> 11
-            else -> 8
-        }
-        val len = aac.size + 7
-        val ch = channels.coerceIn(1, 7)
-        return byteArrayOf(
-            0xFF.toByte(), 0xF1.toByte(),
-            ((1 shl 6) or (freqIndex shl 2) or (ch shr 2)).toByte(),
-            (((ch and 3) shl 6) or (len shr 11)).toByte(),
-            ((len shr 3) and 0xFF).toByte(),
-            (((len and 7) shl 5) or 0x1F).toByte(),
-            0xFC.toByte(),
-        ) + aac
-    }
 }

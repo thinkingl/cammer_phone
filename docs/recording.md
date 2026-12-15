@@ -714,6 +714,32 @@ Control        → PlaybackSession.pause/resume/seek/scale
 - 循环覆盖测试：上限 3MB、10s 片段，持续录像后只剩下最新 2 个片段，日志出现
   `录像空间回收：删除 rec_...`。
 
+#### 14.2.1 “录像写入失败”问题定位与修复
+
+低帧率/热降频时，音频帧可能晚于新的视频关键帧到达。片段旋转时新片段
+`basePtsUs` 已经推进，旧队列里的音频 PTS 可能小于新片段基准；旧实现把
+“音频早于片段基准”当成写失败，导致刚旋转就报 `录像写入失败`。
+
+日志证据：
+
+```text
+rotate ... pending=true
+close rec_... reason=rotate size=14466168 keyframes=6
+session write false closed=false kind=AUDIO pts=66816000
+close rec_... reason=rotate size=40055 keyframes=1
+```
+
+新片段只写入 1 个关键帧，下一条迟到音频被拒绝，整个录像停止。
+
+修复：
+
+- 视频-only 片段收到音频 → 忽略，不视为失败；
+- 音频 PTS 小于当前片段 `basePtsUs` → 忽略，不视为失败；
+- 只有真正的视频/IO 写入异常才停止录像；
+- 片段旋转只打一次 pending 日志。
+
+复测：手机 10s 片段连续录 39s，跨 3 次旋转，88MB，无错误。
+
 ### 14.3 GB28181 自测（本地 mock 平台）
 
 使用独立 mock SIP/RTP 平台 + 第二个 GB 目标：

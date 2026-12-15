@@ -1,5 +1,6 @@
 package top.lizhixing.cammerphone.recording
 
+import android.util.Log
 import top.lizhixing.cammerphone.media.AudioCodecConfig
 import top.lizhixing.cammerphone.media.EncodedFrame
 import top.lizhixing.cammerphone.media.TrackType
@@ -43,6 +44,7 @@ class SegmentWriter(
     private var lastPtsUs = header.basePtsUs
     private var closed = false
     val id: String = file.nameWithoutExtension
+    val isClosed: Boolean get() = closed
 
     init {
         RecordingFormat.writeHeader(raf, header)
@@ -53,19 +55,33 @@ class SegmentWriter(
     val durationMs: Long get() = ((lastPtsUs - header.basePtsUs).coerceAtLeast(0L)) / 1000L
 
     fun write(frame: EncodedFrame): Boolean {
-        if (closed) return false
-        if (frame.track == TrackType.AUDIO) {
-            if (!header.hasAudio) return false
-            if (frame.ptsUs < header.basePtsUs) return false
+        if (closed) {
+            Log.e("Recording", "write after close id=$id kind=${frame.track} pts=${frame.ptsUs}")
+            return false
         }
-        val offset = RecordingFormat.writeRecord(
-            raf,
-            if (frame.track == TrackType.VIDEO) RecordingFormat.RECORD_VIDEO else RecordingFormat.RECORD_AUDIO,
-            frame.ptsUs,
-            frame.track == TrackType.VIDEO && frame.isKeyFrame,
-            frame.data,
-        )
-        if (offset < 0) return false
+        if (frame.track == TrackType.AUDIO) {
+            // 视频-only 片段或片段起点之前的音频直接忽略，不能当成写失败。
+            // 低帧率/旋转时音视频到达顺序可能交错，迟到音频不应中断录像。
+            if (!header.hasAudio) return true
+            if (frame.ptsUs < header.basePtsUs) return true
+        }
+        val offset = try {
+            RecordingFormat.writeRecord(
+                raf,
+                if (frame.track == TrackType.VIDEO) RecordingFormat.RECORD_VIDEO else RecordingFormat.RECORD_AUDIO,
+                frame.ptsUs,
+                frame.track == TrackType.VIDEO && frame.isKeyFrame,
+                frame.data,
+            )
+        } catch (t: Throwable) {
+            Log.e(
+                "Recording",
+                "writeRecord failed id=$id kind=${frame.track} pts=${frame.ptsUs} " +
+                    "size=${frame.data.size} file=${file.absolutePath}",
+                t,
+            )
+            return false
+        }
         if (frame.ptsUs > lastPtsUs) lastPtsUs = frame.ptsUs
         if (frame.track == TrackType.VIDEO && frame.isKeyFrame) {
             keyframes.add(
@@ -101,8 +117,9 @@ class SegmentWriter(
     }
 
     /** 返回关闭后的片段；没有视频关键帧时删除文件并返回 null。 */
-    fun close(): RecordingSegment? {
+    fun close(reason: String = "close"): RecordingSegment? {
         if (closed) return null
+        Log.i("Recording", "close $id reason=$reason size=$sizeBytes keyframes=${keyframes.size}")
         closed = true
         runCatching { raf.fd.sync() }
         val result = if (keyframes.isEmpty()) null else snapshot()

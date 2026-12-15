@@ -113,14 +113,14 @@ object RecordingFormat {
         )
     }.getOrNull()
 
-    /** @return 写入后的文件偏移，失败返回 -1。 */
+    /** @return 写入后的文件偏移；IO 异常由调用方记录。 */
     fun writeRecord(
         file: RandomAccessFile,
         type: Int,
         ptsUs: Long,
         isKeyFrame: Boolean,
         data: ByteArray,
-    ): Long = runCatching {
+    ): Long {
         val offset = file.filePointer
         file.writeByte(type)
         file.writeByte(if (isKeyFrame) FLAG_KEYFRAME else 0)
@@ -128,8 +128,8 @@ object RecordingFormat {
         file.writeInt(data.size)
         file.writeLong(ptsUs)
         file.write(data)
-        offset
-    }.getOrElse { -1L }
+        return offset
+    }
 
     fun headerSize(file: RandomAccessFile): Long {
         // 用于跳过头；readHeader 已经读过的 filePointer 也可以直接用。

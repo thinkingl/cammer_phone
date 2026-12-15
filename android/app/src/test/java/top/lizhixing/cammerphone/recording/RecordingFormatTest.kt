@@ -114,6 +114,34 @@ class RecordingFormatTest {
     }
 
     @Test
+    fun `audio before segment base or in video-only segment is ignored`() {
+        val dir = Files.createTempDirectory("camrec").toFile()
+        val file = File(dir, "rec_audio.rec")
+        val start = 1_790_000_000_000L
+        val base = 10_000_000L
+        val header = RecordingHeader(
+            startWallMs = start, basePtsUs = base,
+            width = 1280, height = 720, fps = 30,
+            sps = sps, pps = pps,
+            audioSampleRate = 0, channels = 0, asc = null, type = "manual",
+        )
+        val writer = SegmentWriter(file, header) { }
+        writer.write(video(base, key = true))
+        // video-only 片段收到音频：忽略但继续
+        assertTrue(writer.write(audio(base + 20_000)))
+        // 有音频头的片段，早于 base 的音频也忽略
+        val withAudio = SegmentWriter(File(dir, "rec_audio2.rec"), header.copy(
+            audioSampleRate = 16000, channels = 1, asc = asc,
+        )) { }
+        withAudio.write(video(base, key = true))
+        assertTrue(withAudio.write(audio(base - 20_000)))
+        withAudio.write(audio(base + 20_000))
+        val seg = withAudio.close()!!
+        assertTrue(seg.hasAudio)
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun `truncated record tail is ignored`() {
         val dir = Files.createTempDirectory("camrec").toFile()
         val file = File(dir, "rec_cut.rec")

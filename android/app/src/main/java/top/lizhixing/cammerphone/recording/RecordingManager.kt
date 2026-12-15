@@ -2,6 +2,7 @@ package top.lizhixing.cammerphone.recording
 
 import android.content.Context
 import android.os.Environment
+import android.util.Log
 import top.lizhixing.cammerphone.config.RecordingConfig
 import top.lizhixing.cammerphone.media.AudioCodecConfig
 import top.lizhixing.cammerphone.media.EncodedFrame
@@ -306,6 +307,7 @@ class RecordingManager(
             deleteSegmentFiles(oldest)
             segments.removeAt(0)
             total -= oldest.sizeBytes
+            Log.i("Recording", "evict ${oldest.id} size=${oldest.sizeBytes}")
             onLog("录像空间回收：删除 ${oldest.id}（${oldest.sizeBytes / MB}MB）")
         }
         val activeSize = activeMeta?.sizeBytes ?: 0L
@@ -430,6 +432,7 @@ private class RecordingSession(
         val w = writer ?: return
         if (frame.track == TrackType.AUDIO && !w.header.hasAudio) return
         if (!w.write(frame)) {
+            Log.e("Recording", "session write false closed=${w.isClosed} kind=${frame.track} pts=${frame.ptsUs}")
             error = "录像写入失败"
             requestStop()
             return
@@ -444,9 +447,11 @@ private class RecordingSession(
             lastMetaAt = now
             manager.onActiveMeta(w.snapshot())
         }
-        if (w.durationMs >= config.segmentSeconds.coerceAtLeast(10) * 1000L ||
-            w.sizeBytes >= maxSegmentBytes
+        if (!rotatePending &&
+            (w.durationMs >= config.segmentSeconds.coerceAtLeast(10) * 1000L ||
+                w.sizeBytes >= maxSegmentBytes)
         ) {
+            Log.i("Recording", "rotate pending duration=${w.durationMs} size=${w.sizeBytes}")
             rotatePending = true
         }
     }
@@ -475,10 +480,15 @@ private class RecordingSession(
     }
 
     private fun rotate(nextKeyframe: EncodedFrame) {
+        Log.i(
+            "Recording",
+            "rotate videoChanged=${videoChanged()} audioChanged=${audioChanged()} " +
+                "pending=$rotatePending",
+        )
         val old = writer
         writer = null
         if (old != null) {
-            val segment = old.close()
+            val segment = old.close("rotate")
             if (segment != null) manager.addSegment(segment)
         }
         rotatePending = false
@@ -517,7 +527,7 @@ private class RecordingSession(
         val old = writer
         writer = null
         if (old != null) {
-            val segment = old.close()
+            val segment = old.close("rotate")
             if (segment != null) manager.addSegment(segment)
         }
     }

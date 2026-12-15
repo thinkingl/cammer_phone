@@ -139,9 +139,10 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 ## 预览页 UI 重设计（评审中）
 
-当前预览页底部状态会被裁切，提供了紧凑单屏 / 固定底栏滚动 / 底部抽屉等方案和设计图：
+当前预览页底部状态会被裁切，提供了紧凑单屏 / 固定底栏滚动 / 底部抽屉 / 自适应双栏方案和完整设计图（所有功能/按钮逐项保留）：
 
 - [`docs/preview-ui-redesign.md`](docs/preview-ui-redesign.md)
+- [`docs/design/preview-states.png`](docs/design/preview-states.png)（状态与画面校准弹窗共用示意）
 
 ## 性能实测
 

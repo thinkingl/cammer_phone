@@ -73,8 +73,10 @@ class StreamingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_STOP -> {
+                // 用户主动停止：清除录像意图，下次启动不恢复。
                 app.engine.stop()
                 stopForegroundCompat()
                 stopSelf()
@@ -86,17 +88,25 @@ class StreamingService : Service() {
                 if (!app.engine.state.value.running) {
                     stopForegroundCompat()
                     stopSelf()
-                } else {
-                    runCatching {
-                        val nm = getSystemService(NotificationManager::class.java)
-                        nm.notify(NOTIF_ID, buildNotification(recordingOnly = true))
-                    }
+                    return START_NOT_STICKY
                 }
-                return START_NOT_STICKY
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm.notify(NOTIF_ID, buildNotification(recordingOnly = true))
+                }
+                return if (app.configStore.loadRecordingWanted()) START_STICKY else START_NOT_STICKY
             }
         }
         val config = app.configStore.load()
-        val recordingOnly = intent?.action == ACTION_START_RECORDING
+        // 系统以 null intent 重建被杀的 Service，或服务以无 action 方式被拉起：
+        // 只在用户之前确实开着录像时恢复“仅录像”，不擅自重连推流目标。
+        val stickyRestore = action == null
+        if (stickyRestore && !app.configStore.loadRecordingWanted()) {
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val recordingOnly = stickyRestore || action == ACTION_START_RECORDING
         // Android 14+ 只申请当前真正需要的类型：关闭音频时不要声明麦克风，
         // 否则会因 while-in-use 麦克风权限校验直接抛 SecurityException。
         startForegroundCompat(includeMicrophone = config.audio.enabled, recordingOnly = recordingOnly)
@@ -106,11 +116,13 @@ class StreamingService : Service() {
             if (!app.engine.startRecording(config)) {
                 stopForegroundCompat()
                 stopSelf()
+                return START_NOT_STICKY
             }
         } else {
             app.engine.start(config)
         }
-        return START_NOT_STICKY
+        // 返回 STICKY 以便系统杀进程后尝试恢复；恢复时若 desired=false 会自行退出。
+        return START_STICKY
     }
 
     @SuppressLint("InlinedApi")
@@ -206,7 +218,9 @@ class StreamingService : Service() {
     }
 
     override fun onDestroy() {
-        app.engine.stop()
+        // 系统回收/强杀导致 Service 销毁时保留录像意图；下次启动或回到前台恢复。
+        // 用户主动停止已由 ACTION_STOP / 界面停止清除意图，这里保留不会误恢复。
+        app.engine.stop(preserveRecordingDesired = true)
         releaseLocks()
         stopForegroundCompat()
         super.onDestroy()

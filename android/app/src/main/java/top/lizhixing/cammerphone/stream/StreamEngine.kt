@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import top.lizhixing.cammerphone.config.AppConfig
+import top.lizhixing.cammerphone.config.ConfigStore
 import top.lizhixing.cammerphone.config.OsdConfig
 import top.lizhixing.cammerphone.config.PushTarget
 import top.lizhixing.cammerphone.config.RecordingConfig
@@ -29,7 +30,10 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-class StreamEngine(private val context: Context) {
+class StreamEngine(
+    private val context: Context,
+    private val configStore: ConfigStore,
+) {
     private val _state = MutableStateFlow(StreamState())
     val state: StateFlow<StreamState> = _state.asStateFlow()
 
@@ -176,6 +180,7 @@ class StreamEngine(private val context: Context) {
         } else {
             false
         }
+        if (recordingStarted) configStore.saveRecordingWanted(true)
         if (forceRecording && !recordingStarted) {
             log("录像启动失败（目录不可写或空间不足）")
             stop()
@@ -202,7 +207,12 @@ class StreamEngine(private val context: Context) {
         startStats()
     }
 
-    fun stop() {
+    /**
+     * 停止媒体管线。默认清除“录像意图”；Service 被系统销毁时传 true 保留意图，
+     * 以便下次启动/回到前台自动恢复录像。用户主动停止/通知栏停止走默认清除。
+     */
+    fun stop(preserveRecordingDesired: Boolean = false) {
+        if (!preserveRecordingDesired) configStore.saveRecordingWanted(false)
         mainHandler.removeCallbacksAndMessages(null)
         recordingManager.stop()
         if (!running.getAndSet(false)) return
@@ -276,6 +286,7 @@ class StreamEngine(private val context: Context) {
     /** 手动开始/停止录像；录像独立于协议目标。 */
     fun setRecording(enabled: Boolean): Boolean {
         if (!enabled) {
+            configStore.saveRecordingWanted(false)
             recordingManager.stop()
             publishRecordingState()
             if (!_state.value.pushActive) stop()
@@ -288,6 +299,11 @@ class StreamEngine(private val context: Context) {
             return false
         }
         val ok = recordingManager.start(h, currentConfig.recording, "manual")
+        if (ok) {
+            configStore.saveRecordingWanted(true)
+        } else {
+            configStore.saveRecordingWanted(false)
+        }
         publishRecordingState()
         return ok
     }
@@ -300,7 +316,10 @@ class StreamEngine(private val context: Context) {
             val h = hub
             recordingManager.stop()
             if (h != null && running.get()) {
-                recordingManager.start(h, newConfig, "manual")
+                val ok = recordingManager.start(h, newConfig, "manual")
+                configStore.saveRecordingWanted(ok)
+            } else {
+                configStore.saveRecordingWanted(false)
             }
         } else if (dirChanged && !recordingManager.isRunning) {
             recordingManager.initialize()
@@ -310,6 +329,9 @@ class StreamEngine(private val context: Context) {
 
     private fun publishRecordingState() {
         val status = recordingManager.status()
+        if (status.error != null && !status.running) {
+            configStore.saveRecordingWanted(false)
+        }
         val seconds = if (status.startedAtMs > 0) {
             ((System.currentTimeMillis() - status.startedAtMs) / 1000).coerceAtLeast(0)
         } else {
@@ -486,6 +508,9 @@ class StreamEngine(private val context: Context) {
                 val online = statuses.values.count { it.state == TargetState.STREAMING }
                 val total = currentConfig.targets.count { it.enabled }
                 val recStatus = recordingManager.status()
+                if (recStatus.error != null && !recStatus.running) {
+                    configStore.saveRecordingWanted(false)
+                }
                 val recSeconds = if (recStatus.startedAtMs > 0) {
                     ((now - recStatus.startedAtMs) / 1000).coerceAtLeast(0)
                 } else {

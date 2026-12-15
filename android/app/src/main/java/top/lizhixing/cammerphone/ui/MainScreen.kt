@@ -1855,6 +1855,11 @@ private fun ParamsTab(
                         Text("开始推流时自动录像", modifier = Modifier.weight(1f))
                         Switch(checked = recAuto, onCheckedChange = { recAuto = it })
                     }
+                    Text(
+                        "录像开关状态会自动保存；App 被强杀或重启后，回到 App 会自动恢复录像。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WebTextSecondary,
+                    )
                     if (running) {
                         Text(
                             "修改路径会重启录像；容量/片段时长在下一次切换或清理时生效。",

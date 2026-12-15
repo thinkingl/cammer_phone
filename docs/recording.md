@@ -282,8 +282,11 @@ data class RecordingConfig(
 - 录像中再点“开始推流”只附加目标，不重启录像管线。
 - 停止录像时：如果还有推流目标，保持推流；如果没有目标，停止完整管线并退出前台服务。
 - 拍摄/码流/OSD：录像直接保存编码帧，所以 OSD、旋转、当前分辨率都自然包含在录像里。
-- 应用完整停止/通知栏“停止”：停止录像并完成当前片段。
-- 重启应用：v1 默认不自动恢复录像；`autoStart=true` 时在媒体管线启动后自动开始。
+- 应用完整停止/通知栏“停止”：停止录像并完成当前片段，同时清除“录像意图”。
+- 录像状态持久化：手动/自动开始录像后同步保存 `recording_wanted=true`，停止录像（界面/通知栏/失败）保存 `false`。
+- App 被强杀/进程被杀/Service 被系统销毁后重新打开 App：`MainActivity.onResume` 检测到 `recording_wanted=true` 且当前未录像时，自动以**仅录像模式**恢复录像（不自动重连推流目标）；`StreamingService` 返回 `START_STICKY`，系统重建 Service 时在允许后台相机/麦克风前台服务的条件下也会恢复，失败则保留意图等用户回到前台再恢复。
+- 强杀/崩溃恢复：已有 `.rec/.idx` 由 `RecordingManager.recover` 截断修复，恢复后的录像开启新片段，不丢之前已写入的数据。
+- 用户主动停止录像/停止服务后不会自动恢复；`autoStart=true` 仍表示“开始推流时自动录像”，与重启恢复独立。
 - 音频：`audio.enabled=true` 时录 H.264+AAC；音频关闭时录视频-only，UI 明确提示“音频未开启，仅录视频”。不因为录像擅自重启音频管线。
 
 ### 7.2 写入线程
@@ -774,10 +777,29 @@ close rec_... reason=rotate size=40055 keyframes=1
 - 推流中停止录像：推流继续，录像正常收尾；
 - 仅录像状态下停止录像：完整管线/前台服务退出，UI 回到“已停止”。
 
-平板当时网络离线，最终独立录像版本未在平板上复测；代码路径与手机一致。
+平板后续已完成实测（B/D 布局、推流/录像开关、强杀恢复）。
 
 ### 14.6 已知限制
 
 - Bwd 倒放拒绝；Seek 从关键帧开始，实际起点最多提前一个 GOP。
 - 音频关闭时录像只有视频；`PsMuxer` 目前 PSM 仍声明音频 PID（无音频 PES），待后续加纯视频 PSM。
 - 同一 GB 目标同时只允许一个回放会话；不同目标可并行，全局上限逻辑预留。
+
+
+### 14.7 录像状态持久化与强杀/后台恢复
+
+实现：
+
+- `ConfigStore` 新增同步写入的 `recording_wanted`（与 `config` 分开保存）；
+- `StreamEngine`：开始录像成功写入 `true`；主动停止/停止服务/录像失败写入 `false`；`stop(preserveRecordingDesired=true)` 供 Service 销毁时保留意图；
+- `StreamingService`：正常启动返回 `START_STICKY`；系统以空 Intent 重建时仅在 `recording_wanted=true` 时恢复仅录像；Android 14+ 后台禁止相机/麦克风前台服务时保持意图，等待前台恢复；`onDestroy` 不再清除录像意图；
+- `MainActivity.onResume`：`recording_wanted=true` 且未录像、权限满足时调用 `StreamingService.startRecording()` 自动恢复录像；
+- 设置页“本地录像”提示开关状态会自动保存/恢复。
+
+平板（23046RP50C）实测：
+
+- 推流+录像中强杀（`am force-stop`）：进程被杀死，`recording_wanted=true` 保留；重新打开 App 后自动恢复为仅录像模式（发送 0kbps），生成新片段，旧片段被恢复；
+- 从界面开始录像 → 强杀 → 重新打开：同样自动恢复录像；
+- 录像中按 Home 退到后台：前台服务继续录像，同一片段文件持续增长；回到 App 不重复开会话；
+- 从界面“停止录像” → 强杀 → 重新打开：`recording_wanted=false`，保持停止，不生成新文件；
+- 平板最终恢复为横屏、2 个目标推流中、录像关闭。

@@ -13,6 +13,6 @@ class CammerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         configStore = ConfigStore(this)
-        engine = StreamEngine(this)
+        engine = StreamEngine(this, configStore)
     }
 }

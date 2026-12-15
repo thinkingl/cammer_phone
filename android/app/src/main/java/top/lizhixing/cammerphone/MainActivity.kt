@@ -55,6 +55,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        restoreRecordingIfNeeded()
+    }
+
+    /**
+     * App 重启/从后台回到前台时，如果之前处于录像状态且当前未在录像，
+     * 在 Activity 前台恢复录像（仅录像模式，不自动重连推流目标）。
+     */
+    private fun restoreRecordingIfNeeded() {
+        val store = app.configStore
+        if (!store.loadRecordingWanted()) return
+        val state = app.engine.state.value
+        if (state.recording || state.starting) return
+        val config = store.load()
+        val cameraOk = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        val micOk = !config.audio.enabled || ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!cameraOk || !micOk) return
+        StreamingService.startRecording(this)
+    }
+
     override fun onDestroy() {
         app.engine.setPreviewSurface(null)
         previewView = null

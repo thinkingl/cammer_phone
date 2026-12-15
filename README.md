@@ -143,6 +143,12 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 - [`docs/performance.md`](docs/performance.md)
 
+## 录像（设计中）
+
+本地录像、循环覆盖、GB28181 RecordInfo / Playback / VCR 的设计（评审通过后开发）：
+
+- [`docs/recording.md`](docs/recording.md)
+
 ## OSD 字幕
 
 两行字幕、GL 纹理叠加、预览/推流一致、实时修改不重启推流的实现和测试：

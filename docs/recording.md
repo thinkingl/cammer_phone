@@ -1,0 +1,488 @@
+# 本地录像与 GB28181 回放设计
+
+- 状态：**设计评审中，未实现**
+- 日期：2026-12-15
+- 目标版本：下一版
+
+## 1. 目标
+
+1. 预览页增加录像开关按钮，运行中可独立开始/停止录像，不重启推流、不重连 RTSP/GB28181。
+2. 配置增加录像路径、最大占用空间；在空间上限内循环覆盖最旧录像。
+3. 录像同时保存 H.264 视频和 AAC 音频。
+4. 录像支持 GB28181 的录像查询（RecordInfo）、历史回放（Playback INVITE）和 VCR 控制。
+5. 录像本身与 GB28181 解耦：它是 StreamHub 上的独立消费者，多个 GB28181 服务器、未来 ONVIF 等目标共用同一份录像目录。
+6. 超出能力或存在冲突的 GB 指令明确拒绝，并返回可解释的结果。
+
+## 2. 非目标（v1）
+
+- 不做转码/二次编码；只保存编码器输出的原始帧。
+- 不做云存储、加密、远程删除。
+- 不做复杂录像计划（按天/按星期/移动侦测）；v1 只有手动开关，预留 `autoStart` 配置。
+- 不做 ONVIF 协议实现，只保证录像层接口可被 ONVIF 适配器复用。
+- 不支持 GB 回放的 TCP 媒体（与当前实时点播一致，TCP 媒体 INVITE 返回 488）。
+- 不做多摄像头同时录像；v1 录当前编码管线的一路流。
+
+## 3. 总体架构
+
+```text
+Camera2 → GL(旋转/OSD) → H.264 + AAC 编码
+                              │
+                          StreamHub
+                    ┌─────────┼──────────────┐
+                    │         │              │
+              RTSP 推流   GB 实时点播     RecordingSession (FrameSink)
+                                              │
+                                      SegmentWriter (.rec + .idx)
+                                              │
+                                      RecordingManager
+                                   ┌──────────┼───────────┐
+                              RecordingCatalog  Reader   Storage/Ring
+                                   │          │
+                         Gb28181Client(目标A/B) ── 协议适配 ──→ GbPlaybackSession
+                                                              │
+                                                        PsMuxer → RTP/PS
+```
+
+核心原则：
+
+- **RecordingManager 不知道 SIP/GB28181**，只提供查询、读取、写入、容量管理。
+- 每个 `Gb28181Client` 只是适配器：把 SIP/XML/SDP 翻译成 RecordingManager 的调用。
+- 多个 GB 目标各自有 `deviceId/channelId`，但共用同一份录像目录和索引。
+- 未来 ONVIF 适配器同样只需要实现 `GetRecordings / Replay / Control` 到 RecordingManager 的映射。
+
+## 4. 录像数据来源
+
+`StreamHub` 已经向所有 `FrameSink` 分发编码帧：
+
+```kotlin
+data class EncodedFrame(
+    val track: TrackType,   // VIDEO / AUDIO
+    val data: ByteArray,    // H.264 Annex-B 或 AAC raw
+    val ptsUs: Long,
+    val isKeyFrame: Boolean,
+)
+```
+
+- 视频：H.264 Baseline，Annex-B；关键帧带 SPS/PPS（当前 encoder 已保证）。
+- 音频：AAC-LC raw；`AudioCodecConfig.audioSpecificConfig` 提供 ASC。
+- 配置：`VideoCodecConfig(sps, pps, width, height, fps)`、`AudioCodecConfig(asc, sampleRate, channels)`。
+- 时间轴：视频/音频都使用现有推流 PTS（`PtsClock` 共享基准），录像不改写帧内容。
+- 录像启动：等到下一个视频关键帧开始写；音频从该关键帧附近开始对齐，避免首帧无法解码。
+- 无音频时：`.rec` 只有视频；GB 回放需要 `PsMuxer` 支持仅视频 PSM，不能继续声明一个不存在的音频 PID。
+- 分辨率/码率/帧率切换：检测 `hub.videoConfig` 变化，关闭当前片段，等下一个关键帧开新片段。回放时按片段顺序读取，片段边界携带新的 SPS/PPS。
+
+## 5. 存储格式
+
+### 5.1 方案对比
+
+| 方案 | 优点 | 问题 |
+|---|---|---|
+| MP4（MediaMuxer） | 标准、本地播放器直接播、未来导出方便 | moov 在结束时才写；进程被杀当前片段不可读；实时查询/回放当前片段困难；写入要 AVCC 转换 |
+| 直接存 PS | GB 回放可直接发 | 格式偏 GB，未来 ONVIF/本地播放需要解 PS；索引/seek 需额外实现 |
+| **append-only .rec + .idx（推荐）** | 写入简单、抗崩溃、当前片段立即可读、帧内容协议无关；GB 适配器实时转 PS | 自定义格式，本地播放需要导出工具；需要维护索引 |
+
+**推荐：append-only `.rec` 片段 + 可选 `.idx` 索引。**
+
+### 5.2 .rec 文件结构
+
+片段文件：`rec_yyyyMMdd_HHmmss_SSS.rec`
+
+文件头：
+
+```text
+magic     8 bytes  "CAMREC1\0"
+version   u16      1
+flags     u16      bit0=hasAudio
+headerLen u32
+header    UTF-8 JSON:
+{
+  "segmentStartWallMs": 1790000000000,
+  "basePtsUs": 123456789,
+  "video": {"codec":"h264","width":1280,"height":720,"fps":30,"sps":"<base64>","pps":"<base64>"},
+  "audio": {"codec":"aac","sampleRate":16000,"channels":1,"asc":"<base64>"}
+}
+```
+
+记录格式（连续追加）：
+
+```text
+type       u8    1=video, 2=audio
+flags      u8    bit0=keyframe
+reserved   u16
+size       u32   payload length
+ptsUs      i64   媒体时间戳（与写头/帧原始 PTS 一致）
+payload    bytes H.264 Annex-B / AAC raw
+```
+
+- 每个片段第一帧必须是视频关键帧；`basePtsUs` 是该关键帧的 PTS。
+- 墙面时间映射：`wallMs = segmentStartWallMs + (ptsUs - basePtsUs) / 1000`。
+- 音频若早于首视频关键帧，丢弃或延迟到关键帧后写入；保证播放时从关键帧开始。
+- 索引 `.idx`（可选缓存）：
+  ```text
+  header: magic "CAMIDX1\0", version
+  entries: {wallMs, ptsUs, fileOffset, keyframe, track}
+  ```
+  正常结束时原子写 `.idx`（.tmp + rename）。没有 `.idx` 时可直接扫描 `.rec` 重建。
+
+### 5.3 崩溃恢复
+
+启动或开始录像前扫描目录：
+
+1. 校验 magic/version/header；
+2. 顺序读取记录，遇到不完整尾部直接截断（丢弃最后半条）；
+3. 重新生成/校验 `.idx`；
+4. 没有有效视频关键帧的空文件删除；
+5. 把有效片段加入 `RecordingCatalog`，按时间排序；
+6. 如果发现上次崩溃留下的非空片段，将其视为已结束片段（EndTime=最后有效帧时间）。
+
+这样最多丢失最后一个未落盘的小尾部，不会丢整个文件。
+
+## 6. 配置与存储管理
+
+### 6.1 配置结构
+
+```kotlin
+data class RecordingConfig(
+    /** 空 = 默认目录：App 外部文件目录/recordings */
+    val directory: String = "",
+    /** 最大占用空间（MB），超过后循环覆盖最旧片段 */
+    val maxSizeMb: Int = 8192,
+    /** 单片段时长（秒），到时间或大小阈值后切下一个关键帧 */
+    val segmentSeconds: Int = 60,
+    /** 至少保留的设备可用空间（MB），避免写满存储 */
+    val minFreeMb: Int = 256,
+    /** 开始推流时自动开始录像（可选，默认关） */
+    val autoStart: Boolean = false,
+)
+```
+
+- 默认路径：`context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)/recordings`。
+- 自定义路径：校验绝对路径、可创建目录、可写测试文件；Android 10+ 受 scoped storage 限制，不可写时在 UI 明确报错。SAF 目录选择器留作后续增强。
+- 占用空间：同时受 `maxSizeMb` 和 `minFreeMb` 约束；实际写入前检查磁盘剩余空间。
+- 预计可录时长：`maxSizeMb * 8 / 当前配置码率`，在 UI 显示估算值。
+
+### 6.2 循环覆盖
+
+- `RecordingManager` 维护按开始时间排序的片段列表和总字节数。
+- 切新片段时，如果 `totalBytes + 预计新片段 > maxSizeMb`，从最旧的片段开始删除，直到满足上限。
+- **播放引用计数**：正在被 `RecordingReader` 读取的片段 `refCount > 0`，不能被删除。跳过它继续删下一个；如果所有旧片段都在播放导致无法腾出空间，停止录像并报错，而不是删正在播放的文件。
+- 同时检查 `minFreeMb`；空间不足时停止录像、完成当前片段收尾并记录日志。
+- 删除操作先删 `.idx` 再删 `.rec`，避免目录里出现孤立索引。
+
+### 6.3 片段切换
+
+触发条件（任一）：
+
+- 片段时长达到 `segmentSeconds`；
+- 当前片段大小达到单片段上限（默认 `max(maxSizeMb/8, 64MB)`）；
+- `hub.videoConfig` 变化（分辨率/帧率/编码参数）；
+- 用户停止录像；
+- 应用/服务停止。
+
+切片段时：
+
+1. 当前片段等待下一个视频关键帧；
+2. 写 `.idx`、关闭文件、加入 catalog；
+3. 删除超限最旧片段；
+4. 新片段从该关键帧开始，写新 header。
+
+## 7. 录像会话与 UI
+
+### 7.1 会话生命周期
+
+```text
+用户点“开始录像”
+  → StreamEngine.setRecording(true)
+  → RecordingManager.start()
+      → 等待 videoConfig/audioConfig
+      → 等下个关键帧
+      → 创建 .rec，注册 FrameSink
+  → 状态 running，UI 显示红点/时长/占用
+```
+
+- 录像只在推流管线运行时可用；未开始推流时按钮禁用并提示“请先开始推流”。
+- 拍摄/码流/OSD：录像直接保存编码帧，所以 OSD、旋转、当前分辨率都自然包含在录像里。
+- 停止录像：从 StreamHub 移除 sink，写完当前片段尾部并关闭；不影响摄像头、编码器、RTSP/GB28181。
+- 推流停止/应用退出：自动停止录像并完成当前片段。
+- 重启应用：v1 默认不自动恢复录像；`autoStart=true` 时在推流启动后自动开始。
+- 音频：`audio.enabled=true` 时录 H.264+AAC；音频关闭时录视频-only，UI 明确提示“音频未开启，仅录视频”。不因为录像擅自重启音频管线。
+
+### 7.2 写入线程
+
+- `RecordingSession` 作为 `FrameSink` 只负责把帧放入有界队列（如 256 帧），**不阻塞编码线程**。
+- 独立 `recorder-writer` 线程消费队列、写 `.rec`、切片段、做索引。
+- 如果磁盘异常/队列满：记录错误并停止录像；不允许拖慢实时推流。
+- 建议每 1 秒 flush 一次，片段关闭时 fsync 文件与索引。
+
+### 7.3 UI
+
+- 预览页操作区增加按钮：
+  - 未录音：红色圆点 + “开始录像”
+  - 录像中：红色方块 + “停止录像”，下方显示“录像中 00:12:34 · 128MB”
+- 参数页增加“录像”区域：
+  - 录像目录（显示/编辑）
+  - 最大占用空间（MB/GB）
+  - 片段时长（30s/60s/120s/300s）
+  - 当前占用 / 上限 / 剩余空间 / 片段数
+  - 如果音频关闭显示提示
+- `StreamState` 增加：
+  ```kotlin
+  recording: Boolean
+  recordingSeconds: Long
+  recordingBytes: Long
+  recordingSegments: Int
+  recordingError: String?
+  ```
+
+## 8. 协议无关接口
+
+```kotlin
+data class RecordingSegment(
+    val id: String,              // 文件名（不含扩展名）
+    val path: String,
+    val startWallMs: Long,
+    val endWallMs: Long,
+    val sizeBytes: Long,
+    val hasAudio: Boolean,
+    val width: Int,
+    val height: Int,
+)
+
+data class RecordedFrame(
+    val track: TrackType,
+    val data: ByteArray,
+    val ptsUs: Long,
+    val isKeyFrame: Boolean,
+    val wallMs: Long,
+)
+
+interface RecordingCatalog {
+    fun query(startWallMs: Long, endWallMs: Long): List<RecordingSegment>
+}
+
+interface RecordingReader : Closeable {
+    /** 打开 [startWallMs, endWallMs] 范围；首帧从关键帧开始 */
+    fun seekTo(wallMs: Long): Boolean
+    fun setSpeed(scale: Double)
+    fun readNext(): RecordedFrame?
+}
+
+class RecordingManager {
+    fun start()
+    fun stop()
+    fun query(startWallMs: Long, endWallMs: Long): List<RecordingSegment>
+    fun openReader(startWallMs: Long, endWallMs: Long): RecordingReader
+}
+```
+
+播放跨片段时由 `SequenceRecordingReader` 串联；片段切换自动重开下一段，保留 SPS/PPS/音频配置。
+
+## 9. GB28181 适配
+
+所有 GB 适配都放在 `Gb28181Client`/新的 `GbPlaybackSession` 中，不进入 RecordingManager。
+
+### 9.1 录像查询（RecordInfo）
+
+平台 MESSAGE `CmdType=RecordInfo`：
+
+```xml
+<Query>
+  <CmdType>RecordInfo</CmdType>
+  <SN>123</SN>
+  <DeviceID>32000000001320000204</DeviceID>
+  <StartTime>2026-12-15T00:00:00</StartTime>
+  <EndTime>2026-12-15T23:59:59</EndTime>
+  <Type>all</Type>
+</Query>
+```
+
+处理：
+
+1. 校验 `DeviceID` 属于当前目标（`channelId`；兼容 `deviceId` 的查询）。
+2. 解析时间范围；`Type=all/time/manual/alarm` 过滤片段类型。
+3. 调 `RecordingManager.query(startMs, endMs)`。
+4. 生成 `RecordInfo` 响应：
+
+```xml
+<Response>
+  <CmdType>RecordInfo</CmdType>
+  <SN>123</SN>
+  <DeviceID>32000000001320000204</DeviceID>
+  <Name>平板</Name>
+  <SumNum>2</SumNum>
+  <RecordList Num="2">
+    <Item>
+      <DeviceID>32000000001320000204</DeviceID>
+      <Name>rec_20261215_120000</Name>
+      <FilePath>rec_20261215_120000</FilePath>
+      <Address>192.168.88.103</Address>
+      <StartTime>2026-12-15T12:00:00</StartTime>
+      <EndTime>2026-12-15T12:01:00</EndTime>
+      <Secrecy>0</Secrecy>
+      <Type>time</Type>
+      <RecorderID>32000000001120000048</RecorderID>
+    </Item>
+  </RecordList>
+</Response>
+```
+
+- `RecordID` 用片段文件名（不带扩展名）；同一 GB 目标的响应字段用该目标自己的 `channelId/deviceId`。
+- `Type`：按钮手动开始/停止的录像标为 `manual`，`autoStart`/计划录像标为 `time`；平台查询 `all` 时都返回。
+- 当前正在写入的片段也可以出现在列表里，`EndTime` 用最后一条有效记录的时间；查询时只读内存索引，不阻塞写入。
+- 时间区间与片段重叠即返回；按 `StartTime` 排序。
+- 超出响应条数上限（如 200 条）时只返回最近/最早的 N 条并在日志说明，具体策略评审确认。
+
+### 9.2 历史回放（Playback INVITE）
+
+平台发 INVITE，SDP 含 `s=Playback` 和 `u=<channelId>:<start>:<end>`：
+
+```text
+v=0
+o=... 0 0 IN IP4 <platformIp>
+s=Playback
+c=IN IP4 <platformIp>
+t=0 0
+m=video 30000 RTP/AVP 96
+a=recvonly
+a=rtpmap:96 PS/90000
+y=<ssrc>
+u=32000000001320000204:2026-12-15T12:00:00:2026-12-15T12:05:00
+```
+
+处理：
+
+1. 识别 `s=Playback`（区别于实时 `s=Play`）。
+2. 解析 `u=` 的 channel/start/end；TCP 媒体、时间格式错误、无录像 → 488/404。
+3. 同一 GB 目标已有活跃回放会话 → `486 Busy Here`，避免 VCR 控制无法定位会话。
+4. 新建 `GbPlaybackSession`：
+   - 打开 `RecordingManager.openReader(start, end)`；
+   - 分配本地 UDP RTP 端口、SSRC；
+   - 返回 200 SDP：
+     ```text
+     s=Playback
+     c=IN IP4 <localIp>
+     m=video <port> RTP/AVP 96
+     a=sendonly
+     a=rtpmap:96 PS/90000
+     y=<ssrc>
+     u=<channel>:<start>:<end>
+     ```
+   - 启动发送线程，按媒体 PTS 实时节奏读取录像帧 → `PsMuxer` → RTP/PS 发送到平台。
+- 音频：录像里有 AAC 时，读取 raw AAC 用 ASC 构造成 ADTS 后写入同一个 PS 的音频 PES；无音频时只发视频，PSM 也使用仅视频模式。
+- 每个片段/seek 后首个关键帧都带 SPS/PPS + system header/PSM（复用 `PsMuxer.writeVideo(isIdr=true)`）。
+- 发送节奏：1x 按媒体时间 sleep；暂停等待条件变量；seek/stop 立即唤醒。`Scale=2/4` 按倍速缩短等待；`0.5` 放慢。
+- 回放结束：到达 end 后停止发送，释放 reader；等待平台 BYE；平台 BYE 时停止并释放。
+- 回放与实时推流互不影响；live 媒体和 playback 会话使用独立 RTP/SSRC/线程。
+
+### 9.3 VCR 控制
+
+平台 MESSAGE `CmdType=DeviceControl` 带 `<VCR>`：
+
+```xml
+<Control>
+  <CmdType>DeviceControl</CmdType>
+  <SN>124</SN>
+  <DeviceID>32000000001320000204</DeviceID>
+  <VCR>
+    <Cmd>Seek</Cmd>
+    <RecordID>rec_20261215_120000</RecordID>
+    <SeekTime>2026-12-15T12:02:00</SeekTime>
+    <Scale>1</Scale>
+  </VCR>
+</Control>
+```
+
+支持的命令：
+
+| Cmd | 行为 | 说明 |
+|---|---|---|
+| `Play` | 开始/继续 | 无会话或已停止时拒绝 |
+| `Pause` | 暂停发送、保留位置 | 重复 Pause 幂等 |
+| `Resume` | 从暂停位置继续 | 非暂停时幂等或 OK |
+| `Stop` | 停止回放并释放 reader | 之后 VCR 返回错误 |
+| `Seek` | 跳到 `SeekTime` 最近的关键帧 | 超出录像范围/无录像 → 拒绝 |
+| `Scale` | 0.5 / 1 / 2 / 4 倍速 | 其他值 → 拒绝 |
+| `Fast` | 正向 2x/4x（按参数或默认 2x） | 不支持的值 → 拒绝 |
+| `Bwd` | 倒放 | **v1 拒绝**（PS/RTP 反向时间戳和 seek 复杂度高） |
+
+拒绝与冲突：
+
+- 无活跃 playback 会话、未知 Cmd、Bwd、非法 Scale、Seek 超出范围、RecordID 不匹配 → SIP 200 OK + XML：
+  ```xml
+  <Response>
+    <CmdType>DeviceControl</CmdType>
+    <SN>124</SN>
+    <DeviceID>32000000001320000204</DeviceID>
+    <Result>Error</Result>
+  </Response>
+  ```
+  具体原因写日志；平台按 Result 判断失败。
+- 同一 GB 目标重复 Playback INVITE → SIP 486。
+- 不同 GB 目标之间互不冲突：每个目标有自己的 playback 会话；全局并发上限（建议 4）超出返回 503/486。
+- 平台来源校验：VCR 和 playback INVITE 只接受当前目标的平台地址，否则拒绝。
+
+### 9.4 多 GB 服务器与未来 ONVIF
+
+- `RecordingManager` 单例（由 StreamEngine 持有），所有目标共享录像文件和容量。
+- 每个 `Gb28181Client` 独立注册、独立处理 RecordInfo/Playback/VCR；响应里的 DeviceID/ChannelID 取该目标自己的配置。
+- 两个平台同时回放时：各自独立 `GbPlaybackSession`、独立 RTP/SSRC；读取同一个 `.rec` 时通过 `refCount` 防止文件被覆盖删除。
+- 未来 ONVIF 适配器：
+
+```text
+GetRecordings  → RecordingManager.query()
+Replay/RTSP    → RecordingManager.openReader() → RTP packetizer
+Control        → PlaybackSession.pause/resume/seek/scale
+```
+
+录像层不依赖 GB 的 SIP/XML/PS，PS 封装只存在于 GB 适配层。
+
+## 10. 线程、性能与资源
+
+- 写入：独立线程 + 有界帧队列；录像开关/起停不阻塞编码线程。
+- 回放：每个回放会话一条读取/发送线程；解码不需要，只读帧 + PS 封装 + RTP 打包。
+- CPU：录像只是顺序写盘，几乎无额外编码；回放 1x 时主要是 PS 封装和 RTP 拷贝。
+- 4K30 写入：码率约 12Mbps，写盘压力约 1.5MB/s；同时保存音频和索引可忽略。
+- 内存：队列上限 256 帧（约数秒/几 MB），不缓存整个片段。
+- 存储：片段默认 60s；4K 12Mbps 约 90MB/片段；8GB 约 90 分钟。
+- 锁：片段目录用单把锁；reader 只读取已关闭片段或受保护的当前片段，不长时间阻塞 writer。
+
+## 11. 测试计划
+
+### 单元测试
+
+- `RecordingFormatTest`：header/record 读写、损坏尾部截断、索引重建。
+- `RecordingStorageTest`：循环覆盖、最旧片段删除、播放中 refCount 保护、minFree 停止。
+- `RecordingCatalogTest`：时间范围重叠查询、跨片段、当前片段。
+- `PlaybackSessionTest`：Play/Pause/Resume/Seek/Scale/Stop、结束、非法命令状态机。
+- `GbRecordXmlTest`：RecordInfo 请求/响应 XML、VCR 响应。
+- `PsPlaybackTest`：录像帧 → PS → RTP 解析回 H.264/AAC，A/V PTS 连续。
+
+### 集成测试
+
+- 平板/手机本地录像 3 分钟，确认多个片段和音视频可读。
+- 本地 GB mock 平台：RecordInfo 查询 → Playback INVITE → 收 PS/RTP → 解析视频/音频 → VCR。
+- 真实平台：申请/使用现有 GB 设备，验证查询列表、按时间回放、暂停/继续/Seek/倍速/停止、拒绝 Bwd/非法 Scale。
+- 多 GB 目标：两个目标同时查询/回放；录像继续写、回放不中断。
+- 覆盖测试：设置小容量（如 200MB），持续录像触发覆盖；播放最旧片段时确认不被删。
+- 异常测试：录像中拔掉/写满存储、强杀 App 重启恢复、切片时切换分辨率。
+- 回归：录像开关、播放中实时推流 fps/GB 注册不受影响。
+
+## 12. 开发里程碑
+
+1. **存储核心**：`.rec/.idx` 读写、恢复、循环覆盖、单元测试。
+2. **录像会话/配置/UI**：开关按钮、参数页路径/容量、状态显示；先不接 GB。
+3. **GB 查询**：RecordInfo 请求解析与响应。
+4. **GB 回放**：Playback INVITE、PS/RTP 发送、音频。
+5. **VCR**：控制状态机、拒绝/冲突、真实平台验收。
+6. **多目标/性能/文档**。
+
+## 13. 评审待确认
+
+1. 存储格式：确认采用 **自定义 `.rec` + `.idx`**（推荐），还是 MP4 分段（本地播放更通用，但抗崩溃/当前片段查询差）。
+2. 录像开关在未推流时：**禁用并提示先推流**（推荐），还是自动启动推流管线只录像？
+3. 配置路径：v1 用 **App 外部目录默认 + 可写绝对路径校验**（推荐），还是直接做 SAF 目录选择器？
+4. VCR v1 支持范围：`Play/Pause/Resume/Stop/Seek/Scale/Fast`，`Bwd` 拒绝；是否满足平台要求？
+5. 默认容量/片段：`8192MB / 60s / 保留 256MB` 是否合适？
+6. 音频关闭时：视频-only 并提示（推荐），还是录像时强制开启音频（需要重启音频管线）？
+7. RecordInfo 是否包含**正在写入的当前片段**（推荐包含，EndTime=最后有效帧时间）？
+8. 多 GB 服务器并发回放上限（建议 4）和同一目标单回放（推荐）？

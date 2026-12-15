@@ -203,7 +203,9 @@ private fun Header(state: StreamState) {
 private fun StatusPill(state: StreamState) {
     val (color, bg, text) = when {
         state.starting -> Triple(WebWarning, WebWarningBg, "启动中")
-        state.running -> Triple(WebSuccess, WebSuccessBg, "推流中")
+        state.pushActive -> Triple(WebSuccess, WebSuccessBg, "推流中")
+        state.recording -> Triple(WebError, WebErrorBg, "录像中")
+        state.running -> Triple(WebWarning, WebWarningBg, "就绪")
         state.lastError != null -> Triple(WebError, WebErrorBg, "异常")
         else -> Triple(WebTextSecondary, WebDisabledBg, "已停止")
     }
@@ -276,17 +278,24 @@ private fun PreviewTab(
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val activeColor = when {
+                        state.pushActive -> WebSuccess
+                        state.recording -> WebError
+                        else -> WebTextSecondary
+                    }
                     Box(
-                        Modifier.size(8.dp).background(
-                            if (state.running) WebSuccess else WebTextSecondary,
-                            CircleShape,
-                        )
+                        Modifier.size(8.dp).background(activeColor, CircleShape)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (state.running) "LIVE" else "摄像头预览",
+                        when {
+                            state.pushActive -> "LIVE"
+                            state.recording -> "REC"
+                            state.running -> "预览"
+                            else -> "摄像头预览"
+                        },
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (state.running) WebSuccess else WebTextSecondary,
+                        color = activeColor,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -311,14 +320,14 @@ private fun PreviewTab(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
-                onClick = { if (state.running || state.starting) onStop() else onStart() },
+                onClick = { if (state.pushActive) onStop() else onStart() },
                 modifier = Modifier.weight(1.5f).height(50.dp),
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.running || state.starting) WebError else WebPrimary,
+                    containerColor = if (state.pushActive) WebError else WebPrimary,
                 ),
             ) {
-                Text(if (state.running || state.starting) "停止推流" else "开始推流")
+                Text(if (state.pushActive) "停止推流" else "开始推流")
             }
             OutlinedButton(
                 onClick = onTakePhoto,
@@ -335,7 +344,7 @@ private fun PreviewTab(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = onRecordingToggle,
-                enabled = state.running || state.starting || state.recording,
+                enabled = !state.starting,
                 modifier = Modifier.weight(1f).height(44.dp),
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -349,7 +358,7 @@ private fun PreviewTab(
                     when {
                         state.recording ->
                             "录像中 ${formatUptime(state.recordingSeconds)} · ${formatBytes(state.recordingBytes)}"
-                        !state.running -> "开始推流后可录像"
+                        !state.running -> "可独立录像，无需推流"
                         else -> "录像未开启"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -1413,6 +1422,9 @@ private fun ParamsTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = WebTextSecondary,
                     )
+                    if (recPath.isNotBlank()) {
+                        TextButton(onClick = { recPath = "" }) { Text("恢复默认目录") }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = recMaxMb,

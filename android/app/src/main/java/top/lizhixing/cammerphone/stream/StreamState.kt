@@ -20,7 +20,10 @@ data class TargetStatus(
 )
 
 data class StreamState(
+    /** 摄像头/编码管线在运行（推流或独立录像） */
     val running: Boolean = false,
+    /** 至少一个协议目标正在推流 */
+    val pushActive: Boolean = false,
     val starting: Boolean = false,
     val cameraLabel: String = "",
     val width: Int = 0,

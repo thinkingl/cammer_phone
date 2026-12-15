@@ -145,7 +145,7 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 ## 本地录像
 
-- 预览页录像开关，参数页配置录像目录、最大占用空间、片段时长
+- 预览页录像开关，参数页配置录像目录、最大占用空间、片段时长；录像独立于任何协议目标，没推流也能录，停止推流不影响录像
 - 录像音视频（H.264 + AAC），分段落盘，超过容量循环覆盖最旧片段
 - GB28181 录像查询（RecordInfo）、历史回放（Playback INVITE / PS/RTP）、VCR（Pause/Resume/Seek/Scale/Fast/Stop）
 - 录像独立于 GB28181，多 GB 目标共用同一份录像；空间不足时录像优先，必要时终止回放并删除片段

@@ -267,20 +267,23 @@ data class RecordingConfig(
 ### 7.1 会话生命周期
 
 ```text
-用户点“开始录像”
-  → StreamEngine.setRecording(true)
-  → RecordingManager.start()
-      → 等待 videoConfig/audioConfig
-      → 等下个关键帧
-      → 创建 .rec，注册 FrameSink
-  → 状态 running，UI 显示红点/时长/占用
+用户点“开始录像”（没有任何推流目标也可以）
+  → StreamingService.startRecording()
+  → StreamEngine.startRecording()
+  → startInternal(startTargets=false, forceRecording=true)
+      → 启动 Camera2 / 编码器 / AAC
+      → RecordingManager.start()
+      → 等下个关键帧，创建 .rec，注册 FrameSink
+  → 状态 running + recording，pushActive=false
 ```
 
-- 录像只在推流管线运行时可用；未开始推流时按钮禁用并提示“请先开始推流”。
+- 录像独立于协议接入：没有 RTSP/GB28181 目标时也可以启动完整媒体管线并录像。
+- 停止推流只断开所有协议目标；录像继续，摄像头/编码器不重启。
+- 录像中再点“开始推流”只附加目标，不重启录像管线。
+- 停止录像时：如果还有推流目标，保持推流；如果没有目标，停止完整管线并退出前台服务。
 - 拍摄/码流/OSD：录像直接保存编码帧，所以 OSD、旋转、当前分辨率都自然包含在录像里。
-- 停止录像：从 StreamHub 移除 sink，写完当前片段尾部并关闭；不影响摄像头、编码器、RTSP/GB28181。
-- 推流停止/应用退出：自动停止录像并完成当前片段。
-- 重启应用：v1 默认不自动恢复录像；`autoStart=true` 时在推流启动后自动开始。
+- 应用完整停止/通知栏“停止”：停止录像并完成当前片段。
+- 重启应用：v1 默认不自动恢复录像；`autoStart=true` 时在媒体管线启动后自动开始。
 - 音频：`audio.enabled=true` 时录 H.264+AAC；音频关闭时录视频-only，UI 明确提示“音频未开启，仅录视频”。不因为录像擅自重启音频管线。
 
 ### 7.2 写入线程
@@ -670,7 +673,7 @@ Control        → PlaybackSession.pause/resume/seek/scale
 待确认：
 
 1. 存储格式：确认采用 **自定义 `.rec` + `.idx`**（推荐），还是 MP4 分段（本地播放更通用，但抗崩溃/当前片段查询差）。
-2. 录像开关在未推流时：**禁用并提示先推流**（推荐），还是自动启动推流管线只录像？
+2. 录像开关在未推流时：**已实现为直接启动仅录像管线**（不连接任何协议目标）。
 3. 配置路径：v1 用 **App 外部目录默认 + 可写绝对路径校验**（推荐），还是直接做 SAF 目录选择器？
 4. VCR v1 支持范围：`Play/Pause/Resume/Stop/Seek/Scale/Fast`，`Bwd` 拒绝；是否满足平台要求？
 5. 默认容量/片段：`8192MB / 60s / 保留 256MB` 是否合适？
@@ -735,7 +738,19 @@ Control        → PlaybackSession.pause/resume/seek/scale
 - `PtsClockTest`、`VideoRotationTest`、`PerfTextTest`、`OsdGeometryTest`、`VideoConfigTest` 等现有测试全部通过；
 - `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 通过。
 
-### 14.5 已知限制
+### 14.5 录像与推流独立性自测
+
+手机（真实平台 + x-media 目标）验证：
+
+- 完全停止状态下点“开始录像”：管线启动，30fps，发送 0kbps，录像约 44MB，证明无需任何协议目标；
+- 录像中点“开始推流”：目标连接，录像继续，时长/文件连续；
+- 推流中点“停止推流”：目标断开，发送 0kbps，录像继续；
+- 推流中停止录像：推流继续，录像正常收尾；
+- 仅录像状态下停止录像：完整管线/前台服务退出，UI 回到“已停止”。
+
+平板当时网络离线，最终独立录像版本未在平板上复测；代码路径与手机一致。
+
+### 14.6 已知限制
 
 - Bwd 倒放拒绝；Seek 从关键帧开始，实际起点最多提前一个 GOP。
 - 音频关闭时录像只有视频；`PsMuxer` 目前 PSM 仍声明音频 PID（无音频 PES），待后续加纯视频 PSM。

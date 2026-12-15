@@ -61,18 +61,40 @@ class StreamEngine(private val context: Context) {
 
     fun start(config: AppConfig) {
         if (running.get()) {
-            // 先完整停止，给 Camera2 释放相机的窗口，再延迟重启，避免切摄像头时打开失败。
-            // 延迟期间如果又收到纯画面几何更新，startInternal 会读到最新的 currentConfig。
             currentConfig = config
-            stop()
-            mainHandler.removeCallbacksAndMessages(null)
-            mainHandler.postDelayed({ startInternal(currentConfig) }, 800)
+            // 管线可能已在独立录像；只附加推流目标，不重启相机/编码器
+            startPushTargetsIfNeeded(config)
             return
         }
-        startInternal(config)
+        startInternal(config, startTargets = true)
     }
 
-    private fun startInternal(config: AppConfig) {
+    /** 录制启动：可以在没有任何协议目标时启动完整媒体管线。 */
+    fun startRecording(config: AppConfig): Boolean {
+        if (running.get()) return setRecording(true)
+        startInternal(config, startTargets = false, forceRecording = true)
+        return _state.value.recording
+    }
+
+    private fun startPushTargetsIfNeeded(config: AppConfig) {
+        if (_state.value.pushActive) return
+        val h = hub ?: return
+        synchronized(targetLock) {
+            statuses.clear()
+            val enabled = config.targets.filter { it.enabled }
+            for (t in enabled) startTarget(t, h)
+            _state.update {
+                it.copy(pushActive = enabled.isNotEmpty(), targets = sortedStatuses())
+            }
+            log(if (enabled.isEmpty()) "没有启用的推流目标" else "开始推流")
+        }
+    }
+
+    private fun startInternal(
+        config: AppConfig,
+        startTargets: Boolean = true,
+        forceRecording: Boolean = false,
+    ) {
         if (running.get()) return
         currentConfig = config
         synchronized(logs) { logs.clear() }
@@ -81,6 +103,7 @@ class StreamEngine(private val context: Context) {
         running.set(true)
         _state.value = StreamState(
             running = false,
+            pushActive = false,
             starting = true,
             cameraLabel = config.video.facing.label,
             width = config.video.width,
@@ -143,15 +166,39 @@ class StreamEngine(private val context: Context) {
         // 未开启自动录像时也要加载已有录像目录，GB 才能查询/回放到之前的录像
         recordingManager.configure(config.recording)
         recordingManager.initialize()
-        if (config.recording.autoStart) {
-            recordingManager.start(h, config.recording, "time")
+        val wantRecording = forceRecording || config.recording.autoStart
+        val recordingStarted = if (wantRecording) {
+            recordingManager.start(
+                h,
+                config.recording,
+                if (forceRecording) "manual" else "time",
+            )
+        } else {
+            false
+        }
+        if (forceRecording && !recordingStarted) {
+            log("录像启动失败（目录不可写或空间不足）")
+            stop()
+            return
         }
 
         val enabled = config.targets.filter { it.enabled }
-        if (enabled.isEmpty()) log("没有启用的推流目标")
-        for (t in enabled) startTarget(t, h)
+        if (startTargets) {
+            if (enabled.isEmpty()) log("没有启用的推流目标")
+            for (t in enabled) startTarget(t, h)
+        } else {
+            log("仅录像模式，不连接推流目标")
+        }
 
-        _state.update { it.copy(running = true, starting = false, targets = sortedStatuses()) }
+        _state.update {
+            it.copy(
+                running = true,
+                pushActive = startTargets && enabled.isNotEmpty(),
+                starting = false,
+                targets = if (startTargets) sortedStatuses() else emptyList(),
+            )
+        }
+        publishRecordingState()
         startStats()
     }
 
@@ -176,6 +223,7 @@ class StreamEngine(private val context: Context) {
         _state.update {
             it.copy(
                 running = false,
+                pushActive = false,
                 starting = false,
                 uptimeSec = 0,
                 actualFps = 0,
@@ -202,16 +250,40 @@ class StreamEngine(private val context: Context) {
         camera?.updateOsd(osd.enabled, resolveOsdLine1(currentConfig), osd.perfEnabled)
     }
 
-    /** 手动开始/停止录像；要求推流管线已运行。 */
+    /** 停止所有协议目标，但录像开启时保留摄像头/编码器/录像。 */
+    fun stopPush() {
+        if (!running.get()) return
+        val keepRecording = _state.value.recording
+        synchronized(targetLock) {
+            rtspClients.values.forEach { runCatching { it.stop() } }
+            rtspClients.clear()
+            gbClients.values.forEach { runCatching { it.stop() } }
+            gbClients.clear()
+            statuses.clear()
+        }
+        _state.update {
+            it.copy(
+                pushActive = false,
+                targets = it.targets.map { t ->
+                    t.copy(state = TargetState.STOPPED, detail = "已停止")
+                },
+            )
+        }
+        log(if (keepRecording) "已停止推流，录像继续" else "已停止推流")
+        if (!keepRecording) stop()
+    }
+
+    /** 手动开始/停止录像；录像独立于协议目标。 */
     fun setRecording(enabled: Boolean): Boolean {
         if (!enabled) {
             recordingManager.stop()
             publishRecordingState()
+            if (!_state.value.pushActive) stop()
             return true
         }
         val h = hub
         if (!running.get() || h == null) {
-            log("请先开始推流再录像")
+            log("录像管线未启动")
             publishRecordingState()
             return false
         }
@@ -269,6 +341,7 @@ class StreamEngine(private val context: Context) {
         val oldTargets = currentConfig.targets
         currentConfig = currentConfig.copy(targets = newTargets)
         if (!running.get()) return
+        if (!_state.value.pushActive) return
         val h = hub ?: return
         Thread({
             synchronized(targetLock) {

@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
         val state by engine.state.collectAsStateWithLifecycle()
         var config by remember { mutableStateOf(store.load()) }
         var pendingStart by remember { mutableStateOf(false) }
+        var pendingRecording by remember { mutableStateOf(false) }
         val localIp = remember { localIpAddress() }
 
         fun persist(newConfig: AppConfig) {
@@ -126,6 +127,12 @@ class MainActivity : ComponentActivity() {
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) {
+            if (pendingRecording) {
+                pendingRecording = false
+                if (hasCamera() && (!config.audio.enabled || hasMic())) {
+                    StreamingService.startRecording(context)
+                }
+            }
             if (pendingStart) {
                 pendingStart = false
                 if (hasCamera() && (!config.audio.enabled || hasMic())) {
@@ -153,8 +160,30 @@ class MainActivity : ComponentActivity() {
             StreamingService.start(context)
         }
 
+        fun startRecording() {
+            persist(config)
+            if (!hasCamera() || (config.audio.enabled && !hasMic())) {
+                pendingRecording = true
+                requestPermissions()
+                return
+            }
+            StreamingService.startRecording(context)
+        }
+
         fun stop() {
-            StreamingService.stop(context)
+            // 录像独立于协议：停止推流只断开目标，录像继续
+            if (state.recording) StreamingService.stopPush(context) else StreamingService.stop(context)
+        }
+
+        fun toggleRecording() {
+            if (state.recording) {
+                engine.setRecording(false)
+                if (!state.pushActive) StreamingService.stop(context)
+            } else if (state.running) {
+                engine.setRecording(true)
+            } else {
+                startRecording()
+            }
         }
 
         fun switchCamera() {
@@ -202,9 +231,7 @@ class MainActivity : ComponentActivity() {
                 persist(updated)
             },
             onTakePhoto = ::takePhoto,
-            onRecordingToggle = {
-                if (state.recording) engine.setRecording(false) else engine.setRecording(true)
-            },
+            onRecordingToggle = ::toggleRecording,
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
             onPreviewView = { view -> previewView = view },
         )

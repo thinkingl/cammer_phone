@@ -29,10 +29,22 @@ class StreamingService : Service() {
         private const val WIFI_TAG = "cammer:wifi"
         const val ACTION_START = "top.lizhixing.cammerphone.START"
         const val ACTION_STOP = "top.lizhixing.cammerphone.STOP"
+        const val ACTION_STOP_PUSH = "top.lizhixing.cammerphone.STOP_PUSH"
+        const val ACTION_START_RECORDING = "top.lizhixing.cammerphone.START_RECORDING"
 
         fun start(context: Context) {
             val intent = Intent(context, StreamingService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startRecording(context: Context) {
+            val intent = Intent(context, StreamingService::class.java).setAction(ACTION_START_RECORDING)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopPush(context: Context) {
+            val intent = Intent(context, StreamingService::class.java).setAction(ACTION_STOP_PUSH)
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {
@@ -61,26 +73,50 @@ class StreamingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            app.engine.stop()
-            stopForegroundCompat()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                app.engine.stop()
+                stopForegroundCompat()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_PUSH -> {
+                app.engine.stopPush()
+                // 录像仍开启时保持前台服务；否则 engine.stop() 已停管线，服务可以退出
+                if (!app.engine.state.value.running) {
+                    stopForegroundCompat()
+                    stopSelf()
+                } else {
+                    runCatching {
+                        val nm = getSystemService(NotificationManager::class.java)
+                        nm.notify(NOTIF_ID, buildNotification(recordingOnly = true))
+                    }
+                }
+                return START_NOT_STICKY
+            }
         }
         val config = app.configStore.load()
+        val recordingOnly = intent?.action == ACTION_START_RECORDING
         // Android 14+ 只申请当前真正需要的类型：关闭音频时不要声明麦克风，
         // 否则会因 while-in-use 麦克风权限校验直接抛 SecurityException。
-        startForegroundCompat(includeMicrophone = config.audio.enabled)
+        startForegroundCompat(includeMicrophone = config.audio.enabled, recordingOnly = recordingOnly)
         if (!foreground) return START_NOT_STICKY
         acquireLocks()
-        app.engine.start(config)
+        if (recordingOnly) {
+            if (!app.engine.startRecording(config)) {
+                stopForegroundCompat()
+                stopSelf()
+            }
+        } else {
+            app.engine.start(config)
+        }
         return START_NOT_STICKY
     }
 
     @SuppressLint("InlinedApi")
-    private fun startForegroundCompat(includeMicrophone: Boolean) {
+    private fun startForegroundCompat(includeMicrophone: Boolean, recordingOnly: Boolean = false) {
         if (foreground) return
-        val notification = buildNotification()
+        val notification = buildNotification(recordingOnly)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             if (includeMicrophone) {
@@ -120,7 +156,7 @@ class StreamingService : Service() {
         foreground = false
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(recordingOnly: Boolean = false): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -132,8 +168,10 @@ class StreamingService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.presence_video_online)
-            .setContentTitle("CammerPhone 正在推流")
-            .setContentText("点击返回应用，或在此停止推流")
+            .setContentTitle(if (recordingOnly) "CammerPhone 正在录像" else "CammerPhone 正在推流")
+            .setContentText(
+                if (recordingOnly) "录像独立运行，点击返回应用或在此停止" else "点击返回应用，或在此停止推流"
+            )
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(0, "停止", stop)

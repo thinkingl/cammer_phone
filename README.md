@@ -137,9 +137,15 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
 
-## 预览页 UI 重设计（评审中）
+## 预览页 UI（B + D 已实现）
 
-当前预览页底部状态会被裁切，提供了紧凑单屏 / 固定底栏滚动 / 底部抽屉 / 自适应双栏方案和完整设计图（所有功能/按钮逐项保留）：
+预览页按评审选择实现 **B + D**：
+
+- 手机竖屏：固定底栏（推流/录像状态 + 开始/停止推流、开始/停止录像、拍照、切前置/切后置）+ 中间内容滚动；
+- 宽屏/横屏：自适应双栏，左预览与状态，右操作/录像状态/当前目标；
+- 保留画面校准弹窗、录像错误、最近错误、空目标提示和全部状态文案。
+
+设计说明、完整设计图与实现记录：
 
 - [`docs/preview-ui-redesign.md`](docs/preview-ui-redesign.md)
 - [`docs/design/preview-states.png`](docs/design/preview-states.png)（状态与画面校准弹窗共用示意）

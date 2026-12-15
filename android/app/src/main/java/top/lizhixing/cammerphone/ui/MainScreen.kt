@@ -7,6 +7,7 @@ import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -123,62 +125,113 @@ fun MainScreen(
     onPreviewView: (TextureView?) -> Unit,
 ) {
     var tab by remember { mutableStateOf(0) }
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.5.dp, WebBorder),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                Header(state)
-                Spacer(Modifier.height(6.dp))
-                TabRow(
-                    selectedTabIndex = tab,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = WebPrimary,
-                    divider = { HorizontalDivider(thickness = 0.5.dp, color = WebBorder) },
-                ) {
-                    TAB_TITLES.forEachIndexed { index, title ->
-                        Tab(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            text = {
-                                Text(
-                                    title,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (tab == index) WebPrimary else WebTextSecondary,
+        // D：宽屏/横屏走双栏；手机竖屏走 B（固定底栏 + 内容滚动）
+        val wide = maxWidth >= 600.dp
+        Column(Modifier.fillMaxSize()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, WebBorder),
+            ) {
+                if (wide) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("CammerPhone", style = MaterialTheme.typography.headlineSmall, color = WebTextPrimary)
+                            Text(
+                                "手机 → 多平台实时推流",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TAB_TITLES.forEachIndexed { index, title ->
+                                Column(
+                                    modifier = Modifier
+                                        .clickable { tab = index }
+                                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (tab == index) WebPrimary else WebTextSecondary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Box(
+                                        Modifier
+                                            .width(28.dp)
+                                            .height(2.dp)
+                                            .background(if (tab == index) WebPrimary else Color.Transparent)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        StatusPill(state)
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Header(state)
+                        Spacer(Modifier.height(6.dp))
+                        TabRow(
+                            selectedTabIndex = tab,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = WebPrimary,
+                            divider = { HorizontalDivider(thickness = 0.5.dp, color = WebBorder) },
+                        ) {
+                            TAB_TITLES.forEachIndexed { index, title ->
+                                Tab(
+                                    selected = tab == index,
+                                    onClick = { tab = index },
+                                    text = {
+                                        Text(
+                                            title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (tab == index) WebPrimary else WebTextSecondary,
+                                        )
+                                    },
                                 )
-                            },
-                        )
+                            }
+                        }
                     }
                 }
             }
-        }
-        Box(modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
-            when (tab) {
-                0 -> PreviewTab(
-                    config = config,
-                    state = state,
-                    localIp = localIp,
-                    onPreviewSurface = onPreviewSurface,
-                    onStart = onStart,
-                    onStop = onStop,
-                    onSwitchCamera = onSwitchCamera,
-                    onRotate = onRotate,
-                    onToggleMirror = onToggleMirror,
-                    onCycleFillMode = onCycleFillMode,
-                    onResetOrientation = onResetOrientation,
-                    onTakePhoto = onTakePhoto,
-                    onRecordingToggle = onRecordingToggle,
-                    onPreviewView = onPreviewView,
-                )
-                1 -> TargetsTab(config, state, onTargetsChanged)
-                2 -> ParamsTab(config, state, onConfigChange)
-                else -> LogsTab(state)
+            Box(modifier = Modifier.weight(1f)) {
+                when (tab) {
+                    0 -> PreviewTab(
+                        config = config,
+                        state = state,
+                        localIp = localIp,
+                        onPreviewSurface = onPreviewSurface,
+                        onStart = onStart,
+                        onStop = onStop,
+                        onSwitchCamera = onSwitchCamera,
+                        onRotate = onRotate,
+                        onToggleMirror = onToggleMirror,
+                        onCycleFillMode = onCycleFillMode,
+                        onResetOrientation = onResetOrientation,
+                        onTakePhoto = onTakePhoto,
+                        onRecordingToggle = onRecordingToggle,
+                        onPreviewView = onPreviewView,
+                    )
+                    1 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        TargetsTab(config, state, onTargetsChanged)
+                    }
+                    2 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        ParamsTab(config, state, onConfigChange)
+                    }
+                    else -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        LogsTab(state)
+                    }
+                }
             }
         }
     }
@@ -239,194 +292,497 @@ private fun PreviewTab(
     onPreviewView: (TextureView?) -> Unit,
 ) {
     var showCalibration by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // 输出分辨率固定为配置值。
-            // 裁切模式：预览完整摄像头画面，并用蓝框标出实际推流裁切区域（方案 1）。
-            // 拉伸模式：预览窗口按输出比例，直接显示最终拉伸画面（方案 2）。
-            val targetAspect = when {
-                state.running && state.width > 0 && state.height > 0 -> state.width.toFloat() / state.height
-                config.video.height > 0 -> config.video.width.toFloat() / config.video.height
-                else -> 16f / 9f
-            }
-            val fullAspect = when {
-                state.running && state.previewAspect > 0f -> state.previewAspect
-                else -> 4f / 3f
-            }
-            val aspect = if (config.video.fillMode == FillMode.CROP) fullAspect else targetAspect
-            val maxH = 300.dp
-            val h = (maxWidth / aspect).coerceAtMost(maxH)
-            val w = h * aspect
-            Card(
-                modifier = Modifier.width(w).height(h),
-                colors = CardDefaults.cardColors(containerColor = Color.Black),
-                shape = RoundedCornerShape(8.dp),
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp
+        if (wide) {
+            PreviewWide(
+                config = config,
+                state = state,
+                localIp = localIp,
+                onPreviewSurface = onPreviewSurface,
+                onStart = onStart,
+                onStop = onStop,
+                onSwitchCamera = onSwitchCamera,
+                onTakePhoto = onTakePhoto,
+                onRecordingToggle = onRecordingToggle,
+                onPreviewView = onPreviewView,
+                onOpenCalibration = { showCalibration = true },
+            )
+        } else {
+            PreviewPhone(
+                config = config,
+                state = state,
+                localIp = localIp,
+                onPreviewSurface = onPreviewSurface,
+                onStart = onStart,
+                onStop = onStop,
+                onSwitchCamera = onSwitchCamera,
+                onTakePhoto = onTakePhoto,
+                onRecordingToggle = onRecordingToggle,
+                onPreviewView = onPreviewView,
+                onOpenCalibration = { showCalibration = true },
+            )
+        }
+    }
+    if (showCalibration) {
+        CalibrationDialog(
+            config = config,
+            onRotate = onRotate,
+            onToggleMirror = onToggleMirror,
+            onCycleFillMode = onCycleFillMode,
+            onResetOrientation = onResetOrientation,
+            onDismiss = { showCalibration = false },
+        )
+    }
+}
+
+/** 方案 B：手机竖屏，中间滚动 + 固定底栏（状态 + 四个操作按钮）。 */
+@Composable
+private fun PreviewPhone(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+    onPreviewSurface: (Surface?) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordingToggle: () -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
+    onOpenCalibration: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CameraPreviewBox(
+                config = config,
+                state = state,
+                modifier = Modifier.fillMaxWidth(),
+                maxHeight = 300.dp,
+                onPreviewSurface = onPreviewSurface,
+                onPreviewView = onPreviewView,
+            )
+            PreviewStatusCard(
+                config = config,
+                state = state,
+                localIp = localIp,
+                onOpenCalibration = onOpenCalibration,
+            )
+            CurrentTargetsCard(config = config, state = state)
+            Spacer(Modifier.height(2.dp))
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.5.dp, WebBorder),
+            shadowElevation = 6.dp,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
-                    if (config.video.fillMode == FillMode.CROP) {
-                        CropGuide(fullAspect, targetAspect, Modifier.fillMaxSize())
-                    }
+                DockStatusLines(config = config, state = state, localIp = localIp)
+                PreviewActionButtons(
+                    config = config,
+                    state = state,
+                    onStart = onStart,
+                    onStop = onStop,
+                    onTakePhoto = onTakePhoto,
+                    onSwitchCamera = onSwitchCamera,
+                    onRecordingToggle = onRecordingToggle,
+                )
+            }
+        }
+    }
+}
+
+/** 方案 D：宽屏/横屏双栏，左预览+状态，右操作+录像状态+当前目标。 */
+@Composable
+private fun PreviewWide(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+    onPreviewSurface: (Surface?) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRecordingToggle: () -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
+    onOpenCalibration: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(Modifier.weight(1.55f).fillMaxHeight()) {
+            CameraPreviewBox(
+                config = config,
+                state = state,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                maxHeight = null,
+                onPreviewSurface = onPreviewSurface,
+                onPreviewView = onPreviewView,
+            )
+            Spacer(Modifier.height(10.dp))
+            PreviewStatusCard(
+                config = config,
+                state = state,
+                localIp = localIp,
+                onOpenCalibration = onOpenCalibration,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PreviewActionButtons(
+                config = config,
+                state = state,
+                onStart = onStart,
+                onStop = onStop,
+                onTakePhoto = onTakePhoto,
+                onSwitchCamera = onSwitchCamera,
+                onRecordingToggle = onRecordingToggle,
+                height = 50.dp,
+            )
+            PreviewRecordingStatus(state = state)
+            CurrentTargetsCard(config = config, state = state)
+        }
+    }
+}
+
+@Composable
+private fun CameraPreviewBox(
+    config: AppConfig,
+    state: StreamState,
+    modifier: Modifier,
+    maxHeight: Dp?,
+    onPreviewSurface: (Surface?) -> Unit,
+    onPreviewView: (TextureView?) -> Unit,
+) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        // 输出分辨率固定为配置值。
+        // 裁切模式：预览完整摄像头画面，并用蓝框标出实际推流裁切区域（方案 1）。
+        // 拉伸模式：预览窗口按输出比例，直接显示最终拉伸画面（方案 2）。
+        val targetAspect = when {
+            state.running && state.width > 0 && state.height > 0 -> state.width.toFloat() / state.height
+            config.video.height > 0 -> config.video.width.toFloat() / config.video.height
+            else -> 16f / 9f
+        }
+        val fullAspect = when {
+            state.running && state.previewAspect > 0f -> state.previewAspect
+            else -> 4f / 3f
+        }
+        val aspect = if (config.video.fillMode == FillMode.CROP) fullAspect else targetAspect
+        val limitH = if (maxHeight != null) minOf(maxHeight, this.maxHeight) else this.maxHeight
+        val h = (maxWidth / aspect).coerceAtMost(limitH)
+        val w = h * aspect
+        Card(
+            modifier = Modifier.width(w).height(h),
+            colors = CardDefaults.cardColors(containerColor = Color.Black),
+            shape = RoundedCornerShape(8.dp),
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                CameraPreview(onPreviewSurface, onPreviewView, Modifier.fillMaxSize())
+                if (config.video.fillMode == FillMode.CROP) {
+                    CropGuide(fullAspect, targetAspect, Modifier.fillMaxSize())
                 }
             }
         }
+    }
+}
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(0.5.dp, WebBorder),
-            shape = RoundedCornerShape(8.dp),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val activeColor = when {
-                        state.pushActive -> WebSuccess
-                        state.recording -> WebError
-                        else -> WebTextSecondary
-                    }
-                    Box(
-                        Modifier.size(8.dp).background(activeColor, CircleShape)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        when {
-                            state.pushActive -> "LIVE"
-                            state.recording -> "REC"
-                            state.running -> "预览"
-                            else -> "摄像头预览"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = activeColor,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (state.running) "${state.width}x${state.height}@${state.fps}fps" else config.video.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WebTextSecondary,
-                    )
-                    TextButton(onClick = { showCalibration = true }) { Text("画面校准") }
+@Composable
+private fun PreviewStatusCard(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+    onOpenCalibration: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, WebBorder),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val activeColor = when {
+                    state.pushActive -> WebSuccess
+                    state.recording -> WebError
+                    else -> WebTextSecondary
                 }
-                Spacer(Modifier.height(4.dp))
+                Box(Modifier.size(8.dp).background(activeColor, CircleShape))
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    if (state.running) {
-                        "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
-                    } else {
-                        "${config.video.facing.label} · 本机 $localIp"
+                    when {
+                        state.pushActive -> "LIVE"
+                        state.recording -> "REC"
+                        state.running -> "预览"
+                        else -> "摄像头预览"
                     },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = activeColor,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (state.running) "${state.width}x${state.height}@${state.fps}fps" else config.video.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = WebTextSecondary,
                 )
+                TextButton(onClick = onOpenCalibration) { Text("画面校准") }
             }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { if (state.pushActive) onStop() else onStart() },
-                modifier = Modifier.weight(1.5f).height(50.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.pushActive) WebError else WebPrimary,
-                ),
-            ) {
-                Text(if (state.pushActive) "停止推流" else "开始推流")
-            }
-            OutlinedButton(
-                onClick = onTakePhoto,
-                modifier = Modifier.weight(1f).height(50.dp),
-                shape = RoundedCornerShape(8.dp),
-            ) { Text("拍照") }
-            OutlinedButton(
-                onClick = onSwitchCamera,
-                modifier = Modifier.weight(1f).height(50.dp),
-                shape = RoundedCornerShape(8.dp),
-            ) { Text(if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置") }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = onRecordingToggle,
-                enabled = !state.starting,
-                modifier = Modifier.weight(1f).height(44.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (state.recording) WebError else WebPrimary,
-                ),
-            ) {
-                Text(if (state.recording) "停止录像" else "开始录像")
-            }
-            Column(Modifier.weight(1.6f)) {
-                Text(
-                    when {
-                        state.recording ->
-                            "录像中 ${formatUptime(state.recordingSeconds)} · ${formatBytes(state.recordingBytes)}"
-                        !state.running -> "可独立录像，无需推流"
-                        else -> "录像未开启"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (state.recording) WebError else WebTextSecondary,
-                )
-                state.recordingError?.let {
-                    Text("录像错误: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
-        }
-
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(0.5.dp, WebBorder), shape = RoundedCornerShape(8.dp)) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                val enabled = config.targets.filter { it.enabled }
-                if (enabled.isEmpty()) {
-                    Text("没有启用的推流目标，请到「目标」页添加", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (state.running) {
+                    "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
                 } else {
-                    val statuses = state.targets.associateBy { it.id }
-                    val streaming = enabled.count { statuses[it.id]?.state == TargetState.STREAMING }
-                    val totalKbps = enabled.sumOf { statuses[it.id]?.bitrateKbps ?: 0 }
-                    Text(
-                        "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(enabled.first().summary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (enabled.size > 1) {
-                        Text("其余 ${enabled.size - 1} 个目标见「目标」页", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (state.lastError != null) {
-                    Text("最近错误: ${state.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
-                }
-            }
-        }
-        Spacer(Modifier.weight(1f))
-
-        if (showCalibration) {
-            AlertDialog(
-                onDismissRequest = { showCalibration = false },
-                title = { Text("画面校准") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "当前：自动 + ${config.video.offsetFor(config.video.facing == CameraFacing.FRONT)}° · " +
-                                "镜像 ${if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "开" else "关"} · " +
-                                "填充 ${config.video.fillMode.label}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WebTextSecondary,
-                        )
-                        OutlinedButton(onClick = onRotate, modifier = Modifier.fillMaxWidth()) { Text("旋转 90°") }
-                        OutlinedButton(onClick = onToggleMirror, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "关闭镜像" else "开启镜像")
-                        }
-                        OutlinedButton(onClick = onCycleFillMode, modifier = Modifier.fillMaxWidth()) {
-                            Text("填充模式：${config.video.fillMode.label} → ${config.video.fillMode.next.label}")
-                        }
-                        OutlinedButton(onClick = onResetOrientation, modifier = Modifier.fillMaxWidth()) { Text("重置方向（0° + 镜像开）") }
-                    }
+                    "${config.video.facing.label} · 本机 $localIp"
                 },
-                confirmButton = {
-                    TextButton(onClick = { showCalibration = false }) { Text("关闭") }
-                },
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
             )
         }
     }
 }
 
+@Composable
+private fun DockStatusLines(
+    config: AppConfig,
+    state: StreamState,
+    localIp: String,
+) {
+    val activeColor = when {
+        state.pushActive -> WebSuccess
+        state.recording -> WebError
+        else -> WebTextSecondary
+    }
+    val label = when {
+        state.pushActive -> "LIVE"
+        state.recording -> "REC"
+        state.running -> "预览"
+        else -> "摄像头预览"
+    }
+    val runtime = if (state.running) {
+        "实际 ${state.actualFps}fps · 发送 ${state.sentKbps}kbps · ${formatUptime(state.uptimeSec)}"
+    } else {
+        "${config.video.facing.label} · 本机 $localIp"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(activeColor, CircleShape))
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = activeColor)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                runtime,
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        PreviewRecordingStatus(state = state)
+    }
+}
+
+@Composable
+private fun PreviewRecordingStatus(state: StreamState) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (state.recording) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(WebError, CircleShape))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "录像中 ${formatUptime(state.recordingSeconds)} · ${formatBytes(state.recordingBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebError,
+                )
+            }
+        } else {
+            Text(
+                if (!state.running) "可独立录像，无需推流" else "录像未开启",
+                style = MaterialTheme.typography.bodySmall,
+                color = WebTextSecondary,
+            )
+        }
+        state.recordingError?.let {
+            Text(
+                "录像错误: $it",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewActionButtons(
+    config: AppConfig,
+    state: StreamState,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onRecordingToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 48.dp,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Button(
+            onClick = { if (state.pushActive) onStop() else onStart() },
+            modifier = Modifier.weight(1.4f).height(height),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (state.pushActive) WebError else WebPrimary,
+            ),
+        ) {
+            Text(
+                if (state.pushActive) "停止推流" else "开始推流",
+                maxLines = 1,
+                fontSize = 13.sp,
+            )
+        }
+        OutlinedButton(
+            onClick = onRecordingToggle,
+            enabled = !state.starting,
+            modifier = Modifier.weight(1.25f).height(height),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = if (state.recording) WebError else WebPrimary,
+                disabledContentColor = WebTextSecondary,
+            ),
+        ) {
+            Text(
+                if (state.recording) "停止录像" else "开始录像",
+                maxLines = 1,
+                fontSize = 13.sp,
+            )
+        }
+        OutlinedButton(
+            onClick = onTakePhoto,
+            modifier = Modifier.weight(0.95f).height(height),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = WebPrimary),
+        ) {
+            Text("拍照", maxLines = 1, fontSize = 13.sp)
+        }
+        OutlinedButton(
+            onClick = onSwitchCamera,
+            modifier = Modifier.weight(0.95f).height(height),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = WebPrimary),
+        ) {
+            Text(
+                if (config.video.facing == CameraFacing.BACK) "切前置" else "切后置",
+                maxLines = 1,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CurrentTargetsCard(
+    config: AppConfig,
+    state: StreamState,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, WebBorder),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            val enabled = config.targets.filter { it.enabled }
+            if (enabled.isEmpty()) {
+                Text("没有启用的推流目标，请到「目标」页添加", style = MaterialTheme.typography.bodySmall)
+            } else {
+                val statuses = state.targets.associateBy { it.id }
+                val streaming = enabled.count { statuses[it.id]?.state == TargetState.STREAMING }
+                val totalKbps = enabled.sumOf { statuses[it.id]?.bitrateKbps ?: 0 }
+                Text(
+                    "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    enabled.first().summary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (enabled.size > 1) {
+                    Text(
+                        "其余 ${enabled.size - 1} 个目标见「目标」页",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (state.lastError != null) {
+                Text("最近错误: ${state.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalibrationDialog(
+    config: AppConfig,
+    onRotate: () -> Unit,
+    onToggleMirror: () -> Unit,
+    onCycleFillMode: () -> Unit,
+    onResetOrientation: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("画面校准") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "当前：自动 + ${config.video.offsetFor(config.video.facing == CameraFacing.FRONT)}° · " +
+                        "镜像 ${if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "开" else "关"} · " +
+                        "填充 ${config.video.fillMode.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WebTextSecondary,
+                )
+                OutlinedButton(onClick = onRotate, modifier = Modifier.fillMaxWidth()) { Text("旋转 90°") }
+                OutlinedButton(onClick = onToggleMirror, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (config.video.mirrorFor(config.video.facing == CameraFacing.FRONT)) "关闭镜像" else "开启镜像")
+                }
+                OutlinedButton(onClick = onCycleFillMode, modifier = Modifier.fillMaxWidth()) {
+                    Text("填充模式：${config.video.fillMode.label} → ${config.video.fillMode.next.label}")
+                }
+                OutlinedButton(onClick = onResetOrientation, modifier = Modifier.fillMaxWidth()) { Text("重置方向（0° + 镜像开）") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
 
 @Composable
 private fun CropGuide(fullAspect: Float, targetAspect: Float, modifier: Modifier) {

@@ -137,6 +137,75 @@ payload    bytes H.264 Annex-B / AAC raw
 
 这样最多丢失最后一个未落盘的小尾部，不会丢整个文件。
 
+### 5.4 按时间快速定位录像文件和帧
+
+目标：给定任意墙面时间 `T`，在 O(log N + log K) 内找到片段和关键帧，不需要从头扫描整个录像目录。
+
+#### 两级索引
+
+```text
+第一级：内存 Catalog（目录级）
+  segments: 按 startWallMs 排序
+  [ {id, startWallMs, endWallMs, basePtsUs, sizeBytes, path, hasAudio, ...}, ... ]
+
+第二级：每个片段的 .idx（片段级）
+  header: segment metadata
+  entries: [ {wallMs, ptsUs, fileOffset, keyframe}, ... ] 按 wallMs 排序
+           keyframe=true 的视频关键帧；可选每 N 帧一个 sync 点
+```
+
+- **Catalog** 在启动恢复时扫描目录生成，运行中随片段创建/关闭/删除维护，常驻内存。
+- **.idx** 在片段关闭时原子写（tmp+rename）；正在写的片段在内存中维护同样结构的 keyframe 索引，写入线程每遇到关键帧就追加一条。
+- 没有 `.idx` 或索引损坏时，顺序扫描 `.rec` 重建；索引只是加速，不是唯一数据源。
+- 片段 header 里的 `segmentStartWallMs` 和 `basePtsUs` 定义时间映射：
+  `wallMs = segmentStartWallMs + (ptsUs - basePtsUs) / 1000`。
+
+#### 查询区间
+
+平台查询 `[start, end]`：
+
+1. 在 Catalog 的 `segments` 上二分，找到第一个 `endWallMs >= start` 的片段；
+2. 向后遍历，直到 `startWallMs > end`；
+3. 返回这些片段（片段与查询区间有重叠即返回）。
+
+复杂度 `O(log N + K)`，`K` 是命中片段数。
+
+#### 回放起点 / Seek 定位
+
+给定目标时间 `T`：
+
+1. 二分 Catalog，找到 `startWallMs <= T <= endWallMs` 的片段；
+2. 在该片段的 `.idx` 中二分，找到 `wallMs <= T` 的最后一个 **关键帧** 条目；
+3. `file.seek(keyframe.fileOffset)`，从该关键帧开始顺序读记录；
+4. 视频从该关键帧开始发送；音频从该关键帧时间附近开始（允许少量提前/延后）；
+5. 如果 `T` 落在 GOP 内部，实际回放会比 `T` 提前最多一个 GOP（默认 3s），这是为了首帧可解码；平台播放器通常接受从关键帧开始。
+
+伪代码：
+
+```kotlin
+fun openAt(timeMs: Long): Reader {
+    // 第一个 endWallMs >= timeMs 的片段；timeMs 落在片段间隙时从下一段开始
+    val seg = catalog.firstSegmentEndingAfter(timeMs) ?: return notFound()
+    val clipStart = maxOf(timeMs, seg.startWallMs)
+    val idx = seg.keyframeIndex()          // 内存或 .idx
+    val key = idx.floorKeyframe(clipStart) // 二分：<= clipStart 的最后一个关键帧
+    val f = RandomAccessFile(seg.path, "r")
+    f.seek(key.fileOffset)
+    return Reader(f, clipStart = clipStart, firstKeyframe = key)
+}
+```
+
+- 跨片段回放：`SequenceRecordingReader` 在当前片段读到 EOF 后，用 Catalog 二分找下一片段，打开并继续；片段间不重新编码，SPS/PPS/ASC 从新片段 header/关键帧获取。
+- 当前正在写的片段：writer 在内存中维护 keyframe 索引，reader 可以读到“最后一条完整记录”为止；如果读到写入中的尾部，返回当前可用尾并等待/结束，不读取半条记录。
+- Seek 到录像范围外：返回 `Error`；不自动 clamp，避免平台误以为已到目标位置（可以在日志里给出允许范围）。
+- 如果目标时间落在两个片段之间的空隙（例如中途停止过录像），从下一片段开头开始；如果后面没有片段，返回 `Error`。
+- 删除竞争：如果 reader 打开前片段已被删除，Catalog 已无该段，返回 not found；如果已打开后被回收，见 6.2 的“录像优先”策略，回放会收到结束通知。
+
+#### 长时间录像的目录规模
+
+按 60s 片段、8GB 上限、4K 12Mbps 估算约 90 个片段；内存 Catalog 很小。  
+即使后续把上限提高到 1TB，Catalog 也只是数万条元数据，仍可用二分；`.idx` 只保存关键帧，3s GOP 下每分钟约 20 条，不随帧率线性膨胀。
+
 ## 6. 配置与存储管理
 
 ### 6.1 配置结构
@@ -165,7 +234,14 @@ data class RecordingConfig(
 
 - `RecordingManager` 维护按开始时间排序的片段列表和总字节数。
 - 切新片段时，如果 `totalBytes + 预计新片段 > maxSizeMb`，从最旧的片段开始删除，直到满足上限。
-- **播放引用计数**：正在被 `RecordingReader` 读取的片段 `refCount > 0`，不能被删除。跳过它继续删下一个；如果所有旧片段都在播放导致无法腾出空间，停止录像并报错，而不是删正在播放的文件。
+- **录像优先原则（评审决定）**：播放永远让位于录像。空间不足时即使片段正在被回放，也删除它；不能为了保播放而停止录像。
+- 删除正在播放的片段时：
+  1. 通知所有读取该片段的 `GbPlaybackSession`/其它 reader；
+  2. reader 立即关闭该片段的文件描述符（重点：Linux 上只 `unlink` 不关闭 FD 不会释放磁盘块）；
+  3. 删除 `.idx` 和 `.rec`，空间立即释放；
+  4. 受影响的回放会话结束（GB 侧发送 BYE/结束 RTP），日志记录“录像空间回收，回放被中断”；
+  5. 其它没有读该片段的回放继续，不受影响。
+- v1 选择**终止受影响的回放会话**，不做“跳过被删片段继续播”的复杂补偿；平台可重新发起回放。后续可选优化为跳到下一片段，但前提仍是不阻塞录像。
 - 同时检查 `minFreeMb`；空间不足时停止录像、完成当前片段收尾并记录日志。
 - 删除操作先删 `.idx` 再删 `.rec`，避免目录里出现孤立索引。
 
@@ -421,6 +497,113 @@ u=32000000001320000204:2026-12-15T12:00:00:2026-12-15T12:05:00
 - 不同 GB 目标之间互不冲突：每个目标有自己的 playback 会话；全局并发上限（建议 4）超出返回 503/486。
 - 平台来源校验：VCR 和 playback INVITE 只接受当前目标的平台地址，否则拒绝。
 
+#### 9.3.1 回放节奏与倍速实现
+
+回放会话独立线程，按录像帧的媒体 PTS 控制发送节奏：
+
+```kotlin
+class PlaybackClock {
+    private var baseWallNs = System.nanoTime()
+    private var basePtsUs = 0L
+    private var speed = 1.0
+    private var paused = false
+
+    fun retarget(ptsUs: Long, newSpeed: Double) {
+        baseWallNs = System.nanoTime()
+        basePtsUs = ptsUs
+        speed = newSpeed.coerceIn(0.5, 4.0)
+    }
+
+    fun dueNs(ptsUs: Long): Long =
+        baseWallNs + ((ptsUs - basePtsUs) * 1_000_000_000L / speed).toLong()
+}
+```
+
+发送线程：
+
+```text
+while (session.running) {
+    if (paused) { await(resumeSignal); continue }
+    frame = reader.readNext() ?: break
+    if (frame.generation != currentGeneration) continue   // Seek 后丢弃旧读
+    sleepUntil(clock.dueNs(frame.ptsUs))
+    if (video)  ps = psMuxer.writeVideo(frame.data, pts90, isIdr)
+    if (audio)  ps = psMuxer.appendAudioPes(ps, adts(frame.data), pts90)
+    gbRtp.send(ps, pts90)                                // 复用 GbMediaSession 的 PS/RTP 分包
+}
+```
+
+倍速：
+
+- `Scale=1`：按 PTS 实时发送；
+- `Scale=2/4`：目标发送时间 = 基准 + (PTS 差)/2 或 /4，读文件和 RTP 发送都加快；
+- `Scale=0.5`：等待时间 ×2；
+- 倍速变化时调用 `clock.retarget(当前帧 PTS, 新倍速)`，不做时间轴回跳；
+- 音频同样按倍速发送（不重采样、不变调）；平台是否播放倍速音频由平台决定；
+- 4K 4x 时实际码率约为 4×12Mbps=48Mbps，UDP 可能丢包；VCR 仍按请求执行，日志记录发送压力；
+- 如果磁盘/网络导致落后，发送线程立即追赶，不丢帧；落后超过 2s 时记录警告（可选策略：跳到最近关键帧，v1 默认不跳）。
+
+暂停/继续：
+
+- `Pause`：设置 `paused=true`，发送线程停在条件变量上，不再读新帧；
+- `Resume`：设置 `paused=false`，`clock.retarget(下一帧 PTS, speed)`，暂停时间不计入播放时间；
+- 暂停期间平台可能继续等待 RTP；不发送数据，平台按超时/缓冲处理；VCR 返回 OK。
+
+停止：
+
+- `Stop`：设置 `running=false`，`generation++`，关闭 reader，唤醒线程；
+- 可选：设备向平台发 BYE；平台 BYE 同样触发停止；
+- 停止后释放 RTP 端口、SSRC、reader 和片段引用。
+
+#### 9.3.2 Seek 实现
+
+```text
+VCR Seek(T):
+  1. 校验 T 在录像范围内，否则 Result=Error
+  2. generation++
+  3. reader.seekTo(T)  // 5.4：Catalog 二分 + .idx 二分 + 关键帧 seek
+  4. 清空待发送帧/PS 缓冲
+  5. clock.retarget(新关键帧 PTS, 当前 speed)
+  6. 下一帧关键帧强制写 system header + PSM，RTP 序列号继续
+  7. 返回 Result=OK
+```
+
+- Seek 到关键帧，实际起点可能比 `T` 提前 ≤1 个 GOP（默认 3s）；
+- PS PTS 使用录像原始 PTS（按回放起点归一化），Seek 后时间戳会跳变；RTP 序列号连续，SSRC 不变；平台应把 Seek 视为时间轴跳变；
+- 正在发送的旧帧通过 `generation` 丢弃，不会和新位置混流；
+- Seek 后如果还没有关键帧，等待/读取到第一个关键帧再开始发送；
+- Seek 到录像尾之后：Error，不自动 clamp。
+
+#### 9.3.3 VCR 状态机
+
+```text
+IDLE
+  └─ Playback INVITE → PLAYING
+PLAYING
+  ├─ Pause → PAUSED
+  ├─ Seek  → PLAYING（generation++）
+  ├─ Scale/Fast → PLAYING（改 speed）
+  └─ Stop/BYE/EOF → STOPPED
+PAUSED
+  ├─ Resume/Play → PLAYING
+  ├─ Seek → PAUSED（定位后仍暂停）
+  └─ Stop/BYE → STOPPED
+STOPPED
+  └─ 任何 VCR → Error（需重新 INVITE）
+```
+
+- VCR 命令由 SIP 线程解析后，只修改会话状态/发条件变量，**不阻塞 SIP 线程**；
+- 命令先做参数/范围/状态校验，能立即判定的错误直接返回 `Result=Error`；
+- 已被接受的命令返回 `Result=OK`，播放线程在下一个循环应用；
+- 同一 GB 目标只有一个 playback 会话，VCR 不需要歧义路由。
+
+#### 9.3.4 倍速/Seek 与音视频同步
+
+- 视频帧和音频帧都按原始 PTS 排序读取；倍速只改变“发送墙钟时间”，不改 PTS 差值，因此 A/V 相对同步保持不变；
+- Seek 后从关键帧开始，音频从同一时间点附近开始；如果音频帧早于关键帧，丢弃到关键帧之后，避免声音提前；
+- 音频 ADTS 头按 `AudioCodecConfig` 构造，不重新编码；
+- 4x 播放时音频 PES 也按 4x 发送；如果平台不支持倍速音频，可在后续加“倍速静音”策略，v1 不默认静音。
+
 ### 9.4 多 GB 服务器与未来 ONVIF
 
 - `RecordingManager` 单例（由 StreamEngine 持有），所有目标共享录像文件和容量。
@@ -476,7 +659,15 @@ Control        → PlaybackSession.pause/resume/seek/scale
 5. **VCR**：控制状态机、拒绝/冲突、真实平台验收。
 6. **多目标/性能/文档**。
 
-## 13. 评审待确认
+## 13. 评审结论与待确认
+
+已确认：
+
+- **录像优先于回放**：空间不足时可以终止受影响的回放会话、关闭 reader 并删除片段；不能为了保播放而停止录像。
+- 按时间定位采用 Catalog + per-segment `.idx` 两级索引。
+- VCR 倍速按播放时钟缩放 PTS 等待时间实现，支持 0.5/1/2/4x；Bwd 继续拒绝。
+
+待确认：
 
 1. 存储格式：确认采用 **自定义 `.rec` + `.idx`**（推荐），还是 MP4 分段（本地播放更通用，但抗崩溃/当前片段查询差）。
 2. 录像开关在未推流时：**禁用并提示先推流**（推荐），还是自动启动推流管线只录像？

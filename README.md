@@ -137,6 +137,12 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 
 仍建议在多台设备（API 26 legacy HAL、Android 10+ full HAL、不同厂商）上跑校准图验证。
 
+## 预览页 UI 重设计（评审中）
+
+当前预览页底部状态会被裁切，提供了紧凑单屏 / 固定底栏滚动 / 底部抽屉等方案和设计图：
+
+- [`docs/preview-ui-redesign.md`](docs/preview-ui-redesign.md)
+
 ## 性能实测
 
 当前手机硬编/绘图/摄像头输出上限，以及 720p、1080p、4K 实测和运行中切换分辨率的数据：

@@ -131,8 +131,8 @@ fun MainScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // D：宽屏/横屏走双栏；手机竖屏走 B（固定底栏 + 内容滚动）
-        val wide = maxWidth >= 600.dp
+        // D：宽屏/横屏走双栏；手机/平板竖屏走 B（固定底栏 + 内容滚动）
+        val wide = maxWidth >= 600.dp && maxWidth > maxHeight
         Column(Modifier.fillMaxSize()) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -293,7 +293,7 @@ private fun PreviewTab(
 ) {
     var showCalibration by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 600.dp
+        val wide = maxWidth >= 600.dp && maxWidth > maxHeight
         if (wide) {
             PreviewWide(
                 config = config,
@@ -351,51 +351,54 @@ private fun PreviewPhone(
     onPreviewView: (TextureView?) -> Unit,
     onOpenCalibration: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CameraPreviewBox(
-                config = config,
-                state = state,
-                modifier = Modifier.fillMaxWidth(),
-                maxHeight = 300.dp,
-                onPreviewSurface = onPreviewSurface,
-                onPreviewView = onPreviewView,
-            )
-            PreviewStatusCard(
-                config = config,
-                state = state,
-                localIp = localIp,
-                onOpenCalibration = onOpenCalibration,
-            )
-            CurrentTargetsCard(config = config, state = state)
-            Spacer(Modifier.height(2.dp))
-        }
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(0.5.dp, WebBorder),
-            shadowElevation = 6.dp,
-        ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val previewMaxHeight = if (maxWidth >= 600.dp) 420.dp else 300.dp
+        Column(Modifier.fillMaxSize()) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DockStatusLines(config = config, state = state, localIp = localIp)
-                PreviewActionButtons(
+                CameraPreviewBox(
                     config = config,
                     state = state,
-                    onStart = onStart,
-                    onStop = onStop,
-                    onTakePhoto = onTakePhoto,
-                    onSwitchCamera = onSwitchCamera,
-                    onRecordingToggle = onRecordingToggle,
+                    modifier = Modifier.fillMaxWidth(),
+                    maxHeight = previewMaxHeight,
+                    onPreviewSurface = onPreviewSurface,
+                    onPreviewView = onPreviewView,
                 )
+                PreviewStatusCard(
+                    config = config,
+                    state = state,
+                    localIp = localIp,
+                    onOpenCalibration = onOpenCalibration,
+                )
+                CurrentTargetsCard(config = config, state = state)
+                Spacer(Modifier.height(2.dp))
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, WebBorder),
+                shadowElevation = 6.dp,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DockStatusLines(config = config, state = state, localIp = localIp)
+                    PreviewActionButtons(
+                        config = config,
+                        state = state,
+                        onStart = onStart,
+                        onStop = onStop,
+                        onTakePhoto = onTakePhoto,
+                        onSwitchCamera = onSwitchCamera,
+                        onRecordingToggle = onRecordingToggle,
+                    )
+                }
             }
         }
     }

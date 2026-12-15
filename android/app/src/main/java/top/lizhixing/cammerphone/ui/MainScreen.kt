@@ -717,30 +717,56 @@ private fun CurrentTargetsCard(
         shape = RoundedCornerShape(8.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             val enabled = config.targets.filter { it.enabled }
+            val statuses = state.targets.associateBy { it.id }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("当前目标", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                if (enabled.isNotEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                    val streaming = enabled.count { statuses[it.id]?.state == TargetState.STREAMING }
+                    val totalKbps = enabled.sumOf { statuses[it.id]?.bitrateKbps ?: 0 }
+                    Text(
+                        "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             if (enabled.isEmpty()) {
                 Text("没有启用的推流目标，请到「目标」页添加", style = MaterialTheme.typography.bodySmall)
             } else {
-                val statuses = state.targets.associateBy { it.id }
-                val streaming = enabled.count { statuses[it.id]?.state == TargetState.STREAMING }
-                val totalKbps = enabled.sumOf { statuses[it.id]?.bitrateKbps ?: 0 }
-                Text(
-                    "${enabled.size} 个目标 · $streaming 个推流中" + if (totalKbps > 0) " · ${totalKbps}kbps" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    enabled.first().summary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (enabled.size > 1) {
-                    Text(
-                        "其余 ${enabled.size - 1} 个目标见「目标」页",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                enabled.forEach { target ->
+                    val targetState = statuses[target.id]?.state ?: TargetState.IDLE
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProtocolBadge(target.protocol)
+                        Text(
+                            targetIdentifier(target),
+                            modifier = Modifier.weight(1f),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(7.dp).background(targetColor(targetState), CircleShape)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                targetState.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = targetColor(targetState),
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
             if (state.lastError != null) {
@@ -748,6 +774,16 @@ private fun CurrentTargetsCard(
             }
         }
     }
+}
+
+/** 当前目标行里显示的最有区分度标识：RTSP 用地址，GB28181 用平台地址。 */
+private fun targetIdentifier(target: PushTarget): String = when (target.protocol) {
+    TargetProtocol.RTSP_PUSH -> target.url
+        .removePrefix("rtsp://")
+        .removePrefix("rtsps://")
+        .ifBlank { target.name.ifBlank { target.url } }
+
+    TargetProtocol.GB28181 -> "${target.gb.platformIp}:${target.gb.platformPort}"
 }
 
 @Composable

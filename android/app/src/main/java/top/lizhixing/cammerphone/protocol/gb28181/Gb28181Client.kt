@@ -83,6 +83,10 @@ class Gb28181Client(
     private val responses = LinkedBlockingQueue<SipMessage>()
     private val responseLock = Any()
     private val savedResponses = LinkedHashMap<String, SipMessage>()
+    private val outboundCallIds = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > 64
+    }
     private val cseqLock = Any()
     private val recordInfoLock = Any()
     private var cseq = Random.nextInt(1, 10000)
@@ -163,25 +167,44 @@ class Gb28181Client(
     private fun sipHeaders(msg: SipMessage): String =
         msg.headers.entries.joinToString("; ") { "${it.key}: ${it.value}" }
 
+    private fun rememberOutbound(callId: String, description: String) {
+        synchronized(responseLock) {
+            outboundCallIds[callId] = description
+        }
+    }
+
+    private fun describeOutbound(callId: String?): String? {
+        if (callId == null) return null
+        return synchronized(responseLock) { outboundCallIds[callId] }
+    }
+
     /** 记录所有收到的 SIP 信令：logcat 保存完整头域和正文摘要，App 日志页保存可读摘要。 */
     private fun logInbound(msg: SipMessage, addr: InetAddress, port: Int) {
         val source = "${addr.hostAddress}:$port"
         if (msg.status > 0) {
             val reason = SipMessage.reason(msg.status)
+            val callId = msg.header("Call-ID")
+            val ackOf = describeOutbound(callId)
+            val context = if (ackOf != null) "应答我方 $ackOf" else "未匹配我方请求"
+            val bodyBytes = msg.body.toByteArray(Charsets.UTF_8).size
             Log.i(
                 TAG,
-                "SIP RECV RESPONSE ${msg.status} $reason from=$source " +
-                    "call=${msg.header("Call-ID")} cseq=${msg.header("CSeq")} " +
+                "SIP RECV RESPONSE ${msg.status} $reason from=$source [$context] " +
+                    "call=$callId cseq=${msg.header("CSeq")} " +
                     "from=${msg.header("From")} to=${msg.header("To")} " +
-                    "ct=${msg.header("Content-Type")} bodyBytes=${msg.body.toByteArray(Charsets.UTF_8).size} " +
+                    "ct=${msg.header("Content-Type")} bodyBytes=$bodyBytes " +
                     "body=${sipPreview(msg.body, 2000)} headers=${sipHeaders(msg)}",
             )
-            val bodyInfo = if (msg.body.isBlank()) "" else " body=${sipPreview(msg.body, 400)}"
-            onLog(
-                "GB28181 收到 SIP 响应 ${msg.status} $reason from=$source " +
-                    "CSeq=${msg.header("CSeq")} Call-ID=${msg.header("Call-ID")} " +
-                    "CT=${msg.header("Content-Type") ?: "-"}$bodyInfo"
-            )
+            // 对我方已匹配请求的 2xx 传输应答不再刷 App 日志页（RecordInfo 分页/心跳会很多），
+            // 完整记录仍保留在 logcat；非 2xx 和未匹配响应继续显示。
+            if (msg.status !in 200..299 || ackOf == null) {
+                val bodyInfo = if (msg.body.isBlank()) "" else " body=${sipPreview(msg.body, 400)}"
+                onLog(
+                    "GB28181 收到 SIP 响应 ${msg.status} $reason from=$source [$context] " +
+                        "CSeq=${msg.header("CSeq")} Call-ID=$callId " +
+                        "CT=${msg.header("Content-Type") ?: "-"}$bodyInfo"
+                )
+            }
         } else {
             val method = msg.method ?: "?"
             val bytes = msg.body.toByteArray(Charsets.UTF_8).size
@@ -206,7 +229,6 @@ class Gb28181Client(
         logInbound(msg, addr, port)
         if (msg.status > 0) {
             val callId = msg.header("Call-ID")
-            Log.i(TAG, "SIP response ${msg.status} cseq=${msg.header("CSeq")} call=$callId")
             if (callId != null && callId == pendingBroadcastAckCallId) {
                 onLog("GB28181 广播应答响应 ${msg.status} ${SipMessage.reason(msg.status)}")
             }
@@ -315,6 +337,7 @@ class Gb28181Client(
 
     private fun register(t: SipTransport, preferredCallId: String? = null): Boolean {
         val callId = preferredCallId?.takeIf { it.isNotBlank() } ?: newCallId()
+        rememberOutbound(callId, "REGISTER 注册")
         fun attempt(auth: String?): SipMessage? {
             val reqCseq = nextCseq()
             val req = buildRequest(
@@ -371,6 +394,7 @@ class Gb28181Client(
 
     private fun unregister(t: SipTransport) {
         val callId = registeredCallId ?: newCallId()
+        rememberOutbound(callId, "REGISTER 注销")
         fun attempt(auth: String?): SipMessage? {
             val reqCseq = nextCseq()
             val req = buildRequest(
@@ -451,6 +475,7 @@ class Gb28181Client(
         val reqCseq = nextCseq()
         sn++
         val callId = newCallId()
+        rememberOutbound(callId, "Keepalive 心跳")
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Notify><CmdType>Keepalive</CmdType><SN>$sn</SN>" +
             "<DeviceID>${config.deviceId}</DeviceID><Status>OK</Status></Notify>"
@@ -837,6 +862,7 @@ class Gb28181Client(
             direction = "",
         )
         val callId = "bcast${Random.nextLong() and 0xFFFFFFFFL}@$localIp"
+        rememberOutbound(callId, "Broadcast INVITE（SourceID=$sourceId）")
         val inviteCseq = nextCseq()
         val invite = buildRequest(
             method = "INVITE",
@@ -923,14 +949,19 @@ class Gb28181Client(
         t.send(msg)
     }
 
-    private fun sendXml(body: String) {
-        sendXmlWithCallId(body, transport)
+    private fun sendXml(body: String, description: String = "MANSCDP 响应") {
+        sendXmlWithCallId(body, transport, description)
     }
 
-    private fun sendXmlWithCallId(body: String, target: SipTransport?): String? {
+    private fun sendXmlWithCallId(
+        body: String,
+        target: SipTransport?,
+        description: String = "MANSCDP 响应",
+    ): String? {
         val t = target ?: return null
         val reqCseq = nextCseq()
         val callId = newCallId()
+        rememberOutbound(callId, description)
         val req = buildRequest(
             "MESSAGE",
             "sip:${config.platformId}@${config.sipDomain}",
@@ -961,6 +992,7 @@ class Gb28181Client(
         val target = contactUri ?: fromUri ?: "sip:${config.platformId}@${config.sipDomain}"
         val toUser = uriUser(fromUri) ?: config.platformId
         val callId = newCallId()
+        rememberOutbound(callId, "Broadcast 应答")
         val req = buildRequest(
             method = "MESSAGE",
             requestUri = target,
@@ -1013,7 +1045,7 @@ class Gb28181Client(
             "<Response><CmdType>Catalog</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<SumNum>$sum</SumNum><DeviceList Num=\"$sum\">$items</DeviceList></Response>"
         onLog("GB28181 Catalog 应答 ($now)")
-        sendXml(body)
+        sendXml(body, "Catalog 响应 SN=$querySn")
     }
 
     private fun sendDeviceInfo(t: SipTransport, querySn: String) {
@@ -1022,7 +1054,7 @@ class Gb28181Client(
             "<DeviceName>${config.deviceName}</DeviceName><Result>OK</Result>" +
             "<Manufacturer>${config.manufacturer}</Manufacturer><Model>${config.model}</Model>" +
             "<Firmware>${config.firmware}</Firmware><Channel>1</Channel></Response>"
-        sendXml(body)
+        sendXml(body, "DeviceInfo 响应 SN=$querySn")
     }
 
     private fun sendDeviceStatus(t: SipTransport, querySn: String) {
@@ -1031,7 +1063,7 @@ class Gb28181Client(
             "<Response><CmdType>DeviceStatus</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<Result>OK</Result><Online>ONLINE</Online><Status>OK</Status><Encode>ON</Encode>" +
             "<Record>OFF</Record><DeviceTime>$now</DeviceTime></Response>"
-        sendXml(body)
+        sendXml(body, "DeviceStatus 响应 SN=$querySn")
     }
 
     private fun sendBasicParam(t: SipTransport, querySn: String) {
@@ -1040,7 +1072,7 @@ class Gb28181Client(
             "<Result>OK</Result><BasicParam><Name>${config.deviceName}</Name><Expiration>3600</Expiration>" +
             "<HeartBeatInterval>${config.heartbeatSec}</HeartBeatInterval><HeartBeatCount>3</HeartBeatCount>" +
             "</BasicParam></Response>"
-        sendXml(body)
+        sendXml(body, "ConfigDownload 响应 SN=$querySn")
     }
 
     private fun sendControlAck(t: SipTransport, querySn: String, body: String) {
@@ -1056,14 +1088,14 @@ class Gb28181Client(
             val response = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
                 "<Response><CmdType>DeviceControl</CmdType><SN>$querySn</SN>" +
                 "<DeviceID>${config.deviceId}</DeviceID><Result>$result</Result></Response>"
-            sendXml(response)
+            sendXml(response, "DeviceControl VCR $cmd 响应 SN=$querySn")
             onLog("GB28181 VCR $cmd -> $result")
             return
         }
         val generic = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
             "<Response><CmdType>DeviceControl</CmdType><SN>$querySn</SN><DeviceID>${config.deviceId}</DeviceID>" +
             "<Result>OK</Result></Response>"
-        sendXml(generic)
+        sendXml(generic, "DeviceControl 响应 SN=$querySn")
     }
 
     private fun sendRecordInfo(t: SipTransport, querySn: String, body: String) {
@@ -1180,8 +1212,9 @@ class Gb28181Client(
             val bytes = page.xml.toByteArray(Charsets.UTF_8).size
             var delivered = false
             var failure: String? = null
+            val pageDesc = "RecordInfo 响应 SN=$sn page=${page.pageIndex}/${page.pageCount}"
             val callId = try {
-                sendXmlWithCallId(page.xml, t)
+                sendXmlWithCallId(page.xml, t, pageDesc)
             } catch (e: Throwable) {
                 failure = "发送异常 ${e.message ?: e.javaClass.simpleName}"
                 Log.w(

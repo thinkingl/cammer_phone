@@ -432,7 +432,8 @@ class RecordingManager {
 - 当前正在写入的片段也可以出现在列表里，`EndTime` 用最后一条有效记录的时间；查询时只读内存索引，不阻塞写入。
 - 时间区间与片段重叠即返回；按 `StartTime` 排序；0 时长片段不返回。
 - 空结果按 A.2.6.7 / 附录 M 返回 `SumNum=0` 且不携带 `RecordList`。
-- 多页响应：每条 MESSAGE 最多 10 条且 XML 正文尽量不超过 1300 字节（常见字段约 2 条/页，避免整包超过 MTU）；同一 `SN`，`SumNum` 为总条数，`RecordList/@Num` 为本页条数。各页串行发送，每页等待平台 SIP 200 后再发下一页（超时 3s，失败记日志），不再一次性连发导致丢页。
+- 多页响应：每条 MESSAGE 最多 10 条且 XML 正文不超过 5000 字节（常见字段下 10 条/页）；同一 `SN`，`SumNum` 为总条数，`RecordList/@Num` 为本页条数。各页串行发送，每页等待平台 SIP 200 后再发下一页（超时 3s，失败记日志），不再一次性连发导致丢页。
+- 实测平台 Web 查询（Task 35126 / SN 35126）命中 1088 条录像：10 条/页分 109 页，平台逐页 SIP 200 并最终 `recnum[1088], totalnum[1088]` 删除事务；此前 2 条/页需要 544 页、耗时约 28s，已调整为 10 条/页。
 
 日志（App 日志页 + logcat tag `Gb28181`）：
 
@@ -442,7 +443,8 @@ class RecordingManager {
 - 分页发送/应答：`RecordInfo SEND SN=... page=x/y items=... sum=... bytes=... call=...`、`RecordInfo ACK SN=... page=x/y status=200 call=...`、`RecordInfo ACK timeout/failed ...`；
 - 汇总：`RecordInfo DONE SN=... items=... pages=... ackOk=... ackFail=... elapsed=...ms send=...ms`，App 日志输出“应答：SN=... 共 N 条，分 P 页，SIP 应答 A/P...”；
 - 非法时间、非本机通道、未启用录像、解析异常、发送异常均输出明确日志。
-- 所有收到的 GB28181 SIP 信令（请求与响应、包括 `INFO`/`NOTIFY`/`UPDATE` 等未支持方法以及无法解析的 UDP/TCP 报文）都会记录：logcat tag `Gb28181` 输出方法/状态码、来源地址端口、Request-URI、全部头域和正文摘要；App 日志页输出方法/来源/CSeq/Call-ID/正文摘要。未支持的 SIP 方法会明确标记“未支持的信令”，MESSAGE 中未支持的 CmdType 会标记“忽略未支持的 MESSAGE”并附正文。
+- 所有收到的 GB28181 SIP 信令（请求与响应、包括 `INFO`/`NOTIFY`/`UPDATE` 等未支持方法以及无法解析的 UDP/TCP 报文）都会记录：logcat tag `Gb28181` 输出方法/状态码、来源地址端口、Request-URI、全部头域和正文摘要；请求响应按 Call-ID 关联我方请求，例如 `[应答我方 RecordInfo 响应 SN=35126 page=109/109]`，不会只显示无名称的空 SIP 200。
+- App 日志页记录所有平台请求、非 2xx/未匹配响应和 RecordInfo 查询/最终应答汇总；对我方请求的正常 2xx 传输应答不再逐条刷 App 日志页（完整记录仍保留在 logcat），避免大量分页/心跳应答淹没真正的平台查询内容。未支持的 SIP 方法会明确标记“未支持的信令”，MESSAGE 中未支持的 CmdType 会标记“忽略未支持的 MESSAGE”并附正文。
 
 抓日志示例：
 

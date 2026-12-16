@@ -220,7 +220,7 @@ class RecordInfoProtocolTest {
 
     @Test
     fun `limits page xml bytes and sends single oversized item alone`() {
-        val list = (0 until 4).map { segment("rec_%02d".format(it), it * 60_000L) }
+        val list = (0 until 15).map { segment("rec_%02d".format(it), it * 60_000L) }
         val pages = RecordInfoProtocol.buildPages(
             records = list,
             sn = "100",
@@ -231,8 +231,9 @@ class RecordInfoProtocolTest {
             localIp = "192.168.88.176",
         )
         assertTrue(pages.size > 1)
+        assertTrue(pages.all { it.itemCount <= RecordInfoProtocol.PAGE_SIZE })
         assertTrue(pages.all { it.xml.toByteArray(Charsets.UTF_8).size <= RecordInfoProtocol.MAX_PAGE_BYTES })
-        assertEquals(4, pages.sumOf { it.itemCount })
+        assertEquals(15, pages.sumOf { it.itemCount })
         // 单条超大项仍单独成页
         val one = RecordInfoProtocol.buildPages(
             records = list.take(1),

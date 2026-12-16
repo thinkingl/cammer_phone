@@ -40,10 +40,10 @@ object RecordInfoProtocol {
     const val PAGE_SIZE = 10
 
     /**
-     * 单个 MESSAGE 的 XML 正文字节上限。按常见字段长度每页约 2 条，使整个 SIP UDP
-     * 报文尽量不超过 MTU，避免列表过大时 IP 分片被网络丢弃；超大单条仍单独成页发送。
+     * 单个 MESSAGE 的 XML 正文字节上限。常见字段长度下 10 条约 4.6KB，整页一包发送，
+     * 避免大录像列表产生数百页串行消息；超大单条仍单独成页发送。
      */
-    const val MAX_PAGE_BYTES = 1300
+    const val MAX_PAGE_BYTES = 5000
 
     private val timeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { isLenient = false }

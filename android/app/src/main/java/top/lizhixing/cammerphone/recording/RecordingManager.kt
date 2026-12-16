@@ -143,6 +143,21 @@ class RecordingManager(
         result
     }
 
+    /**
+     * 对外暴露的逻辑录像：在全部内部片段上合并连续且编码参数一致的片段后再按时间区间过滤。
+     * 查询区间落在长录像中间时，仍返回整条逻辑录像的起止时间。
+     */
+    fun queryLogical(startWallMs: Long, endWallMs: Long): List<RecordingSegment> = synchronized(lock) {
+        val all = ArrayList<RecordingSegment>(segments.size + 1)
+        all.addAll(segments)
+        val active = activeMeta
+        if (active != null && all.none { it.id == active.id }) all.add(active)
+        all.sortBy { it.startWallMs }
+        RecordingMerge.merge(all).filter {
+            it.endWallMs >= startWallMs && it.startWallMs <= endWallMs
+        }
+    }
+
     fun openReader(startWallMs: Long, endWallMs: Long): RecordingSequenceReader? {
         val list = query(startWallMs, endWallMs)
         if (list.isEmpty()) return null
@@ -250,6 +265,9 @@ class RecordingManager(
                 hasAudio = header.hasAudio,
                 width = header.width,
                 height = header.height,
+                fps = header.fps,
+                sps = header.sps.copyOf(),
+                pps = header.pps.copyOf(),
                 audioSampleRate = header.audioSampleRate,
                 audioChannels = header.channels,
                 audioAsc = header.asc?.copyOf(),

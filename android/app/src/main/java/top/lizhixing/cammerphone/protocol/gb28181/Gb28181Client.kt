@@ -1161,8 +1161,9 @@ class Gb28181Client(
         }
         val type = (q.type ?: "all").trim().lowercase(Locale.US).ifBlank { "all" }
         val matchedRaw = rm.query(start, end)
+        val logical = rm.queryLogical(start, end)
         val records = RecordInfoProtocol.filterRecords(
-            segments = matchedRaw,
+            segments = logical,
             query = q,
             type = type,
             localIp = localIp,
@@ -1178,13 +1179,13 @@ class Gb28181Client(
         onLog(
             "GB28181 RecordInfo 查询 SN=$snText 通道=${queryDevice.ifBlank { config.channelId }} " +
                 "时间=${RecordInfoProtocol.formatTime(start)}~${RecordInfoProtocol.formatTime(end)} " +
-                "类型=$type 区间命中=${matchedRaw.size} 过滤后=${records.size}" +
+                "类型=$type 内部片段=${matchedRaw.size} 合并后=${logical.size} 过滤后=${records.size}" +
                 if (filterSummary.isBlank()) "" else " 条件:$filterSummary"
         )
         Log.i(
             TAG,
             "RecordInfo MATCH SN=$snText range=$start..$end type=$type " +
-                "raw=${matchedRaw.size} filtered=${records.size}$filterSummary",
+                "raw=${matchedRaw.size} logical=${logical.size} filtered=${records.size}$filterSummary",
         )
         sendRecordInfoPages(t, snText, responseDeviceId, records, startedAt)
     }

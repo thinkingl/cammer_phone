@@ -391,7 +391,7 @@ class RecordingManager {
 2. 解析 `StartTime`/`EndTime`（`yyyy-MM-dd'T'HH:mm:ss` 本地时间）；缺失时兼容按 `0`/当前时间处理并记日志，非法或 `EndTime < StartTime` 返回空结果。
 3. 可选查询条件过滤：
    - `Type`：`all/time/alarm/manual`，缺省 `all`；
-   - `FilePath`：匹配片段 ID、完整路径或路径后缀；
+   - `FilePath`：匹配逻辑录像 ID、完整路径或路径后缀；
    - `Address`：支持不完全查询（本机 IP 包含查询值）；
    - `Secrecy`：缺省/`0` 返回不涉密录像，`1` 返回空；
    - `RecorderID`：匹配本机设备 ID；
@@ -429,8 +429,12 @@ class RecordingManager {
 - Item 字段顺序遵循 A.2.1.10：`DeviceID/Name/FilePath/Address/StartTime/EndTime/Secrecy/Type/RecorderID/FileSize/RecordLocation/StreamNumber`；不再输出非规范的 `RecordID`。
 - `DeviceID` 回显查询的 `DeviceID`（未带时用通道 ID）；条目 `DeviceID` 用本目标 `channelId`；`RecorderID/RecordLocation` 用本目标 `deviceId`；`FileSize` 单位 Byte。
 - `Type`：按钮手动开始/停止的录像标为 `manual`，`autoStart`/计划录像标为 `time`；平台查询 `all` 时都返回。
-- 当前正在写入的片段也可以出现在列表里，`EndTime` 用最后一条有效记录的时间；查询时只读内存索引，不阻塞写入。
-- 时间区间与片段重叠即返回；按 `StartTime` 排序；0 时长片段不返回。
+- **对外隐藏内部录像分片**：内部为崩溃恢复/循环覆盖仍按 `segmentSeconds` 切成多个 `.rec`，但 RecordInfo 返回前通过 `RecordingMerge` 合并连续且编码参数一致的内部片段：
+  - 仅当相邻片段时间连续（间隔 ≤ `1500ms`，容纳关键帧切换/调度抖动）且编码参数一致（宽高、fps、SPS/PPS、音频有无及采样率/声道/ASC）时合并为一条逻辑录像；
+  - 合并后 `StartTime` 取首片段开始、`EndTime` 取末片段结束、`FileSize` 为各内部片段大小之和，`Name/FilePath` 使用首片段 ID，`Type` 取首片段；
+  - 时间不连续超过容差或编码参数变化时才拆分；逻辑录像按查询时间区间重叠过滤，即使查询区间落在一条长录像中间，也返回完整逻辑录像的起止时间。
+- 当前正在写入的片段也会参与合并并出现在列表里，`EndTime` 用最后一条有效记录的时间；查询时只读内存索引，不阻塞写入。
+- 时间区间与逻辑录像重叠即返回；按 `StartTime` 排序；0 时长片段不返回。外部按逻辑录像的 Start/End 时间发起回放即可，`RecordingSequenceReader` 会自动连续读取所有内部片段并保持时间戳连续，不需要平台感知分片。
 - 空结果按 A.2.6.7 / 附录 M 返回 `SumNum=0` 且不携带 `RecordList`。
 - 多页响应：每条 MESSAGE 最多 10 条且 XML 正文不超过 5000 字节（常见字段下 10 条/页）；同一 `SN`，`SumNum` 为总条数，`RecordList/@Num` 为本页条数。各页串行发送，每页等待平台 SIP 200 后再发下一页（超时 3s，失败记日志），不再一次性连发导致丢页。
 - 实测平台 Web 查询（Task 35126 / SN 35126）命中 1088 条录像：10 条/页分 109 页，平台逐页 SIP 200 并最终 `recnum[1088], totalnum[1088]` 删除事务；此前 2 条/页需要 544 页、耗时约 28s，已调整为 10 条/页。
@@ -683,6 +687,7 @@ Control        → PlaybackSession.pause/resume/seek/scale
 - `RecordingCatalogTest`：时间范围重叠查询、跨片段、当前片段。
 - `PlaybackSessionTest`：Play/Pause/Resume/Seek/Scale/Stop、结束、非法命令状态机。
 - `RecordInfoProtocolTest`：RecordInfo 查询参数解析、可选条件过滤、规范字段顺序/XML 转义、空结果格式、分页与字节上限、VCR 响应。
+- `RecordingMergeTest`：内部连续同编码片段合并、时间间隔拆分、分辨率/fps/SPS/PPS/音频参数变化拆分、乱序/零时长处理。
 - `PsPlaybackTest`：录像帧 → PS → RTP 解析回 H.264/AAC，A/V PTS 连续。
 
 ### 集成测试

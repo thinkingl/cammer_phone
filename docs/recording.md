@@ -365,7 +365,7 @@ class RecordingManager {
 
 ### 9.1 录像查询（RecordInfo）
 
-平台 MESSAGE `CmdType=RecordInfo`：
+按 GB/T 28181-2022 A.2.4.5（查询）/ A.2.6.7（应答）/ A.2.1.10（文件目录项类型）实现。平台 MESSAGE `CmdType=RecordInfo`：
 
 ```xml
 <Query>
@@ -375,15 +375,30 @@ class RecordingManager {
   <StartTime>2026-12-15T00:00:00</StartTime>
   <EndTime>2026-12-15T23:59:59</EndTime>
   <Type>all</Type>
+  <!-- 以下为可选条件 -->
+  <FilePath>rec_20261215_120000</FilePath>
+  <Address>192.168.88</Address>
+  <Secrecy>0</Secrecy>
+  <RecorderID>32000000001120000048</RecorderID>
+  <IndistinctQuery>0</IndistinctQuery>
+  <StreamNumber>0</StreamNumber>
 </Query>
 ```
 
 处理：
 
-1. 校验 `DeviceID` 属于当前目标（`channelId`；兼容 `deviceId` 的查询）。
-2. 解析时间范围；`Type=all/time/manual/alarm` 过滤片段类型。
-3. 调 `RecordingManager.query(startMs, endMs)`。
-4. 生成 `RecordInfo` 响应：
+1. 校验 `DeviceID` 属于当前目标（`channelId`；兼容 `deviceId` 的查询）；未带时按本机通道处理；不匹配返回空结果并记日志。
+2. 解析 `StartTime`/`EndTime`（`yyyy-MM-dd'T'HH:mm:ss` 本地时间）；缺失时兼容按 `0`/当前时间处理并记日志，非法或 `EndTime < StartTime` 返回空结果。
+3. 可选查询条件过滤：
+   - `Type`：`all/time/alarm/manual`，缺省 `all`；
+   - `FilePath`：匹配片段 ID、完整路径或路径后缀；
+   - `Address`：支持不完全查询（本机 IP 包含查询值）；
+   - `Secrecy`：缺省/`0` 返回不涉密录像，`1` 返回空；
+   - `RecorderID`：匹配本机设备 ID；
+   - `StreamNumber`：本机只录主码流（`0`），查询非 `0` 返回空；
+   - `IndistinctQuery`/`AlarmMethod`/`AlarmType`：解析并记录日志，当前录像无报警类型元数据。
+4. 调 `RecordingManager.query(startMs, endMs)`，再按上述可选条件过滤。
+5. 按规范字段顺序生成 `RecordInfo` 响应：
 
 ```xml
 <Response>
@@ -397,22 +412,43 @@ class RecordingManager {
       <DeviceID>32000000001320000204</DeviceID>
       <Name>rec_20261215_120000</Name>
       <FilePath>rec_20261215_120000</FilePath>
-      <Address>192.168.88.103</Address>
+      <Address>192.168.88.176</Address>
       <StartTime>2026-12-15T12:00:00</StartTime>
       <EndTime>2026-12-15T12:01:00</EndTime>
       <Secrecy>0</Secrecy>
       <Type>time</Type>
       <RecorderID>32000000001120000048</RecorderID>
+      <FileSize>12345678</FileSize>
+      <RecordLocation>32000000001120000048</RecordLocation>
+      <StreamNumber>0</StreamNumber>
     </Item>
   </RecordList>
 </Response>
 ```
 
-- `RecordID` 用片段文件名（不带扩展名）；同一 GB 目标的响应字段用该目标自己的 `channelId/deviceId`。
+- Item 字段顺序遵循 A.2.1.10：`DeviceID/Name/FilePath/Address/StartTime/EndTime/Secrecy/Type/RecorderID/FileSize/RecordLocation/StreamNumber`；不再输出非规范的 `RecordID`。
+- `DeviceID` 回显查询的 `DeviceID`（未带时用通道 ID）；条目 `DeviceID` 用本目标 `channelId`；`RecorderID/RecordLocation` 用本目标 `deviceId`；`FileSize` 单位 Byte。
 - `Type`：按钮手动开始/停止的录像标为 `manual`，`autoStart`/计划录像标为 `time`；平台查询 `all` 时都返回。
 - 当前正在写入的片段也可以出现在列表里，`EndTime` 用最后一条有效记录的时间；查询时只读内存索引，不阻塞写入。
-- 时间区间与片段重叠即返回；按 `StartTime` 排序。
-- 超出响应条数上限（如 200 条）时只返回最近/最早的 N 条并在日志说明，具体策略评审确认。
+- 时间区间与片段重叠即返回；按 `StartTime` 排序；0 时长片段不返回。
+- 空结果按 A.2.6.7 / 附录 M 返回 `SumNum=0` 且不携带 `RecordList`。
+- 多页响应：每条 MESSAGE 最多 10 条且 XML 正文尽量不超过 1300 字节（常见字段约 2 条/页，避免整包超过 MTU）；同一 `SN`，`SumNum` 为总条数，`RecordList/@Num` 为本页条数。各页串行发送，每页等待平台 SIP 200 后再发下一页（超时 3s，失败记日志），不再一次性连发导致丢页。
+
+日志（App 日志页 + logcat tag `Gb28181`）：
+
+- 收到 MESSAGE：`MESSAGE RECV cmd=RecordInfo sn=... from=... ct=...`；
+- 查询原文与参数：`RecordInfo QUERY SN=... device=... start=... end=... type=...`（含 FilePath/Address/Secrecy/RecorderID/StreamNumber/IndistinctQuery 等可选字段）以及净值化后的 XML 原文；
+- 匹配结果：`RecordInfo MATCH SN=... range=... type=... raw=... filtered=...` 与 App 日志“查询/命中/过滤后”；
+- 分页发送/应答：`RecordInfo SEND SN=... page=x/y items=... sum=... bytes=... call=...`、`RecordInfo ACK SN=... page=x/y status=200 call=...`、`RecordInfo ACK timeout/failed ...`；
+- 汇总：`RecordInfo DONE SN=... items=... pages=... ackOk=... ackFail=... elapsed=...ms send=...ms`，App 日志输出“应答：SN=... 共 N 条，分 P 页，SIP 应答 A/P...”；
+- 非法时间、非本机通道、未启用录像、解析异常、发送异常均输出明确日志。
+
+抓日志示例：
+
+```bash
+adb -s <serial> logcat -c
+adb -s <serial> logcat -s Gb28181:I | grep -E "MESSAGE RECV|RecordInfo"
+```
 
 ### 9.2 历史回放（Playback INVITE）
 
@@ -643,7 +679,7 @@ Control        → PlaybackSession.pause/resume/seek/scale
 - `RecordingStorageTest`：循环覆盖、最旧片段删除、播放中 refCount 保护、minFree 停止。
 - `RecordingCatalogTest`：时间范围重叠查询、跨片段、当前片段。
 - `PlaybackSessionTest`：Play/Pause/Resume/Seek/Scale/Stop、结束、非法命令状态机。
-- `GbRecordXmlTest`：RecordInfo 请求/响应 XML、VCR 响应。
+- `RecordInfoProtocolTest`：RecordInfo 查询参数解析、可选条件过滤、规范字段顺序/XML 转义、空结果格式、分页与字节上限、VCR 响应。
 - `PsPlaybackTest`：录像帧 → PS → RTP 解析回 H.264/AAC，A/V PTS 连续。
 
 ### 集成测试

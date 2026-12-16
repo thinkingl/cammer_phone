@@ -43,6 +43,7 @@ class Gb28181Client(
 ) {
     private companion object {
         const val TAG = "Gb28181"
+        const val RECORD_INFO_ACK_TIMEOUT_MS = 3000L
     }
 
     private val sipUser: String get() = config.username.ifBlank { config.deviceId }
@@ -80,6 +81,10 @@ class Gb28181Client(
     @Volatile
     private var pendingBroadcastInviteCallId: String? = null
     private val responses = LinkedBlockingQueue<SipMessage>()
+    private val responseLock = Any()
+    private val savedResponses = LinkedHashMap<String, SipMessage>()
+    private val cseqLock = Any()
+    private val recordInfoLock = Any()
     private var cseq = Random.nextInt(1, 10000)
     private var registered = false
     private var registeredCallId: String? = null
@@ -264,13 +269,13 @@ class Gb28181Client(
     private fun register(t: SipTransport, preferredCallId: String? = null): Boolean {
         val callId = preferredCallId?.takeIf { it.isNotBlank() } ?: newCallId()
         fun attempt(auth: String?): SipMessage? {
-            cseq++
+            val reqCseq = nextCseq()
             val req = buildRequest(
                 method = "REGISTER",
                 requestUri = "sip:${config.platformId}@${config.sipDomain}",
                 toUser = config.deviceId,
                 callId = callId,
-                cseq = cseq,
+                cseq = reqCseq,
                 body = "",
                 contentType = null,
                 auth = auth,
@@ -320,13 +325,13 @@ class Gb28181Client(
     private fun unregister(t: SipTransport) {
         val callId = registeredCallId ?: newCallId()
         fun attempt(auth: String?): SipMessage? {
-            cseq++
+            val reqCseq = nextCseq()
             val req = buildRequest(
                 method = "REGISTER",
                 requestUri = "sip:${config.platformId}@${config.sipDomain}",
                 toUser = config.deviceId,
                 callId = callId,
-                cseq = cseq,
+                cseq = reqCseq,
                 body = "",
                 contentType = null,
                 auth = auth,
@@ -355,22 +360,48 @@ class Gb28181Client(
         onLog("GB28181 注销 $status")
     }
 
+    private fun nextCseq(): Int = synchronized(cseqLock) { ++cseq }
+
+    private fun updatePublicIp(msg: SipMessage) {
+        msg.header("Via")?.let { via ->
+            Regex("received=([^;\\s]+)").find(via)?.groupValues?.getOrNull(1)?.let { publicIp = it }
+        }
+    }
+
+    private fun takeSavedResponse(callId: String): SipMessage? = synchronized(responseLock) {
+        savedResponses.remove(callId)
+    }
+
+    private fun saveUnmatchedResponse(msg: SipMessage) {
+        val otherCallId = msg.header("Call-ID") ?: return
+        synchronized(responseLock) {
+            if (savedResponses.size >= 32) {
+                savedResponses.keys.firstOrNull()?.let { savedResponses.remove(it) }
+            }
+            savedResponses[otherCallId] = msg
+        }
+    }
+
     private fun awaitResponse(callId: String, timeoutMs: Long): SipMessage? {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
-            val msg = responses.poll(200, TimeUnit.MILLISECONDS) ?: continue
-            msg.header("Via")?.let { via ->
-                Regex("received=([^;\\s]+)").find(via)?.groupValues?.getOrNull(1)?.let { publicIp = it }
+            takeSavedResponse(callId)?.let {
+                updatePublicIp(it)
+                return it
             }
+            val msg = responses.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            updatePublicIp(msg)
             // 跳过 100 Trying 等临时响应，等最终 2xx/4xx/5xx
             if (msg.status in 100..199) continue
-            if (msg.status >= 200 && msg.header("Call-ID") == callId) return msg
+            if (msg.header("Call-ID") == callId) return msg
+            // 其他线程在等待的响应先暂存，避免并发心跳/RecordInfo 互相吞掉响应
+            saveUnmatchedResponse(msg)
         }
-        return null
+        return takeSavedResponse(callId)?.also { updatePublicIp(it) }
     }
 
     private fun sendKeepalive(t: SipTransport): Boolean {
-        cseq++
+        val reqCseq = nextCseq()
         sn++
         val callId = newCallId()
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
@@ -381,7 +412,7 @@ class Gb28181Client(
             "sip:${config.platformId}@${config.sipDomain}",
             config.platformId,
             callId,
-            cseq,
+            reqCseq,
             body,
             "Application/MANSCDP+xml",
             null,
@@ -503,15 +534,41 @@ class Gb28181Client(
         when (msg.method) {
             "MESSAGE" -> {
                 sendResponse(t, msg, 200, "", null)
-                val cmd = Regex("<CmdType>(.*?)</CmdType>").find(msg.body)?.groupValues?.getOrNull(1) ?: return
-                val querySn = Regex("<SN>(.*?)</SN>").find(msg.body)?.groupValues?.getOrNull(1) ?: "$sn"
+                val cmd = Regex("<CmdType>(.*?)</CmdType>", RegexOption.DOT_MATCHES_ALL)
+                    .find(msg.body)?.groupValues?.getOrNull(1)?.trim()
+                if (cmd.isNullOrBlank()) {
+                    Log.i(
+                        TAG,
+                        "MESSAGE RECV missing CmdType from=${addr.hostAddress}:$port " +
+                            "raw=${msg.body.replace("\r", " ").replace("\n", " ").take(500)}",
+                    )
+                    onLog("GB28181 收到 MESSAGE 但缺少 CmdType，忽略 from=${addr.hostAddress}")
+                    return
+                }
+                val querySn = Regex("<SN>(.*?)</SN>", RegexOption.DOT_MATCHES_ALL)
+                    .find(msg.body)?.groupValues?.getOrNull(1)?.trim() ?: "$sn"
+                Log.i(
+                    TAG,
+                    "MESSAGE RECV cmd=$cmd sn=$querySn from=${addr.hostAddress}:$port " +
+                        "ct=${msg.header("Content-Type")}",
+                )
+                onLog("GB28181 收到 $cmd SN=$querySn")
                 when (cmd) {
                     "Catalog" -> sendCatalog(t, querySn)
                     "DeviceInfo" -> sendDeviceInfo(t, querySn)
                     "DeviceStatus" -> sendDeviceStatus(t, querySn)
                     "ConfigDownload" -> sendBasicParam(t, querySn)
                     "DeviceControl" -> sendControlAck(t, querySn, msg.body)
-                    "RecordInfo" -> sendRecordInfo(t, querySn, msg.body)
+                    "RecordInfo" -> Thread({
+                        try {
+                            synchronized(recordInfoLock) {
+                                sendRecordInfo(t, querySn, msg.body)
+                            }
+                        } catch (e: Throwable) {
+                            Log.e(TAG, "RecordInfo handle failed SN=$querySn", e)
+                            onLog("GB28181 RecordInfo 处理失败 SN=$querySn：${e.message ?: e.javaClass.simpleName}")
+                        }
+                    }, "gb-recordinfo").apply { isDaemon = true; start() }
                     "Broadcast" -> Thread({
                         handleBroadcast(t, msg)
                     }, "gb-broadcast").apply { isDaemon = true; start() }
@@ -708,8 +765,7 @@ class Gb28181Client(
             direction = "",
         )
         val callId = "bcast${Random.nextLong() and 0xFFFFFFFFL}@$localIp"
-        cseq++
-        val inviteCseq = cseq
+        val inviteCseq = nextCseq()
         val invite = buildRequest(
             method = "INVITE",
             requestUri = "sip:$sourceId@${config.platformIp}:${config.platformPort}",
@@ -796,19 +852,25 @@ class Gb28181Client(
     }
 
     private fun sendXml(body: String) {
-        val t = transport ?: return
-        cseq++
+        sendXmlWithCallId(body, transport)
+    }
+
+    private fun sendXmlWithCallId(body: String, target: SipTransport?): String? {
+        val t = target ?: return null
+        val reqCseq = nextCseq()
+        val callId = newCallId()
         val req = buildRequest(
             "MESSAGE",
             "sip:${config.platformId}@${config.sipDomain}",
             config.platformId,
-            newCallId(),
-            cseq,
+            callId,
+            reqCseq,
             body,
             "Application/MANSCDP+xml",
             null,
         )
         send(t, req)
+        return callId
     }
 
     /**
@@ -826,14 +888,13 @@ class Gb28181Client(
         // 应答发给广播消息的来源；优先 Contact，其次 From，最后回退到平台 ID
         val target = contactUri ?: fromUri ?: "sip:${config.platformId}@${config.sipDomain}"
         val toUser = uriUser(fromUri) ?: config.platformId
-        cseq++
         val callId = newCallId()
         val req = buildRequest(
             method = "MESSAGE",
             requestUri = target,
             toUser = toUser,
             callId = callId,
-            cseq = cseq,
+            cseq = nextCseq(),
             body = body,
             contentType = "Application/MANSCDP+xml",
             auth = null,
@@ -934,48 +995,184 @@ class Gb28181Client(
     }
 
     private fun sendRecordInfo(t: SipTransport, querySn: String, body: String) {
+        val startedAt = System.currentTimeMillis()
+        val q = RecordInfoProtocol.parseQuery(body)
+        val snText = q.sn.ifBlank { querySn }
+        val queryDevice = q.deviceId.trim()
+        val responseDeviceId = queryDevice.ifBlank { config.channelId }
+        val querySummary = buildString {
+            append("SN=$snText device=${queryDevice.ifBlank { "-" }}")
+            append(" start=${q.startTimeText ?: "-"} end=${q.endTimeText ?: "-"}")
+            append(" type=${q.type?.ifBlank { "-" } ?: "-"}")
+            if (!q.filePath.isNullOrBlank()) append(" filePath=${q.filePath}")
+            if (!q.address.isNullOrBlank()) append(" address=${q.address}")
+            if (!q.secrecy.isNullOrBlank()) append(" secrecy=${q.secrecy}")
+            if (!q.recorderId.isNullOrBlank()) append(" recorderId=${q.recorderId}")
+            if (!q.indistinctQuery.isNullOrBlank()) append(" indistinctQuery=${q.indistinctQuery}")
+            if (!q.streamNumber.isNullOrBlank()) append(" streamNumber=${q.streamNumber}")
+            if (!q.alarmMethod.isNullOrBlank()) append(" alarmMethod=${q.alarmMethod}")
+            if (!q.alarmType.isNullOrBlank()) append(" alarmType=${q.alarmType}")
+        }
+        Log.i(TAG, "RecordInfo QUERY $querySummary")
+        Log.i(TAG, "RecordInfo QUERY raw=${body.replace("\r", " ").replace("\n", " ").take(1500)}")
+        if (queryDevice.isBlank()) {
+            onLog("GB28181 RecordInfo 未带 DeviceID，按本机通道 ${config.channelId} 处理 SN=$snText")
+        } else if (queryDevice != config.channelId && queryDevice != config.deviceId) {
+            onLog("GB28181 RecordInfo 非本机通道 device=$queryDevice（channel=${config.channelId} device=${config.deviceId}）SN=$snText")
+            sendRecordInfoPages(t, snText, responseDeviceId, emptyList(), startedAt)
+            return
+        }
         val rm = recording
-        val queryDevice = tagValue(body, "DeviceID")?.substringBefore("@")?.trim()
-        if (queryDevice != null && queryDevice.isNotBlank() &&
-            queryDevice != config.channelId && queryDevice != config.deviceId
-        ) {
-            onLog("GB28181 RecordInfo 忽略非本机通道 $queryDevice")
-            sendRecordInfoResponse(querySn, emptyList())
-            return
-        }
         if (rm == null) {
-            sendRecordInfoResponse(querySn, emptyList())
+            onLog("GB28181 RecordInfo 未启用录像模块 SN=$snText")
+            sendRecordInfoPages(t, snText, responseDeviceId, emptyList(), startedAt)
             return
         }
-        val start = parseGbTime(tagValue(body, "StartTime")) ?: 0L
-        val end = parseGbTime(tagValue(body, "EndTime")) ?: System.currentTimeMillis()
-        val type = (tagValue(body, "Type") ?: "all").lowercase(Locale.US)
-        val records = rm.query(start, end).filter {
-            type == "all" || type.isBlank() || it.type == type
-        }.take(200)
-        sendRecordInfoResponse(querySn, records)
-        onLog("GB28181 RecordInfo 应答：${records.size} 条")
+        val startText = q.startTimeText?.trim()
+        val endText = q.endTimeText?.trim()
+        val start = if (startText.isNullOrBlank()) {
+            onLog("GB28181 RecordInfo 未带 StartTime，按 0 处理 SN=$snText")
+            0L
+        } else {
+            RecordInfoProtocol.parseTime(startText) ?: run {
+                onLog("GB28181 RecordInfo StartTime 非法 '$startText' SN=$snText")
+                sendRecordInfoPages(t, snText, responseDeviceId, emptyList(), startedAt)
+                return
+            }
+        }
+        val end = if (endText.isNullOrBlank()) {
+            onLog("GB28181 RecordInfo 未带 EndTime，按当前时间处理 SN=$snText")
+            System.currentTimeMillis()
+        } else {
+            RecordInfoProtocol.parseTime(endText) ?: run {
+                onLog("GB28181 RecordInfo EndTime 非法 '$endText' SN=$snText")
+                sendRecordInfoPages(t, snText, responseDeviceId, emptyList(), startedAt)
+                return
+            }
+        }
+        if (end < start) {
+            onLog("GB28181 RecordInfo 时间范围非法 start=${q.startTimeText} end=${q.endTimeText} SN=$snText")
+            sendRecordInfoPages(t, snText, responseDeviceId, emptyList(), startedAt)
+            return
+        }
+        val type = (q.type ?: "all").trim().lowercase(Locale.US).ifBlank { "all" }
+        val matchedRaw = rm.query(start, end)
+        val records = RecordInfoProtocol.filterRecords(
+            segments = matchedRaw,
+            query = q,
+            type = type,
+            localIp = localIp,
+            recorderId = config.deviceId,
+        )
+        val filterSummary = buildString {
+            if (!q.filePath.isNullOrBlank()) append(" filePath=${q.filePath}")
+            if (!q.address.isNullOrBlank()) append(" address=${q.address}")
+            if (!q.secrecy.isNullOrBlank()) append(" secrecy=${q.secrecy}")
+            if (!q.recorderId.isNullOrBlank()) append(" recorderId=${q.recorderId}")
+            if (!q.streamNumber.isNullOrBlank()) append(" streamNumber=${q.streamNumber}")
+        }
+        onLog(
+            "GB28181 RecordInfo 查询 SN=$snText 通道=${queryDevice.ifBlank { config.channelId }} " +
+                "时间=${RecordInfoProtocol.formatTime(start)}~${RecordInfoProtocol.formatTime(end)} " +
+                "类型=$type 区间命中=${matchedRaw.size} 过滤后=${records.size}" +
+                if (filterSummary.isBlank()) "" else " 条件:$filterSummary"
+        )
+        Log.i(
+            TAG,
+            "RecordInfo MATCH SN=$snText range=$start..$end type=$type " +
+                "raw=${matchedRaw.size} filtered=${records.size}$filterSummary",
+        )
+        sendRecordInfoPages(t, snText, responseDeviceId, records, startedAt)
     }
 
-    private fun sendRecordInfoResponse(querySn: String, records: List<RecordingSegment>) {
-        val items = StringBuilder()
-        for (r in records) {
-            val start = formatGbTime(r.startWallMs)
-            val end = formatGbTime(r.endWallMs)
-            items.append(
-                "<Item><DeviceID>${config.channelId}</DeviceID>" +
-                    "<Name>${xml(r.id)}</Name><FilePath>${xml(r.id)}</FilePath>" +
-                    "<RecordID>${xml(r.id)}</RecordID>" +
-                    "<Address>${localIp}</Address><StartTime>$start</StartTime><EndTime>$end</EndTime>" +
-                    "<Secrecy>0</Secrecy><Type>${r.type}</Type>" +
-                    "<RecorderID>${config.deviceId}</RecorderID></Item>"
-            )
+    private fun sendRecordInfoPages(
+        t: SipTransport,
+        sn: String,
+        responseDeviceId: String,
+        records: List<RecordingSegment>,
+        startedAt: Long,
+    ) {
+        val pages = RecordInfoProtocol.buildPages(
+            records = records,
+            sn = sn,
+            responseDeviceId = responseDeviceId,
+            itemDeviceId = config.channelId,
+            deviceName = config.deviceName,
+            recorderId = config.deviceId,
+            localIp = localIp,
+        )
+        val sendStart = System.currentTimeMillis()
+        var ackOk = 0
+        var ackFail = 0
+        for (page in pages) {
+            val bytes = page.xml.toByteArray(Charsets.UTF_8).size
+            var delivered = false
+            var failure: String? = null
+            val callId = try {
+                sendXmlWithCallId(page.xml, t)
+            } catch (e: Throwable) {
+                failure = "发送异常 ${e.message ?: e.javaClass.simpleName}"
+                Log.w(
+                    TAG,
+                    "RecordInfo SEND error SN=$sn page=${page.pageIndex}/${page.pageCount}",
+                    e,
+                )
+                null
+            }
+            if (callId == null) {
+                if (failure == null) failure = "传输通道不可用"
+            } else {
+                Log.i(
+                    TAG,
+                    "RecordInfo SEND SN=$sn page=${page.pageIndex}/${page.pageCount} " +
+                        "items=${page.itemCount} sum=${page.total} bytes=$bytes call=$callId",
+                )
+                val ack = awaitResponse(callId, RECORD_INFO_ACK_TIMEOUT_MS)
+                if (ack == null) {
+                    failure = "SIP 响应超时"
+                    Log.w(
+                        TAG,
+                        "RecordInfo ACK timeout SN=$sn page=${page.pageIndex}/${page.pageCount} call=$callId",
+                    )
+                } else if (ack.status in 200..299) {
+                    delivered = true
+                    Log.i(
+                        TAG,
+                        "RecordInfo ACK SN=$sn page=${page.pageIndex}/${page.pageCount} " +
+                            "status=${ack.status} call=$callId",
+                    )
+                } else {
+                    failure = "SIP ${ack.status}"
+                    Log.w(
+                        TAG,
+                        "RecordInfo ACK failed SN=$sn page=${page.pageIndex}/${page.pageCount} " +
+                            "status=${ack.status} call=$callId",
+                    )
+                }
+            }
+            if (delivered) {
+                ackOk++
+            } else {
+                ackFail++
+                onLog(
+                    "GB28181 RecordInfo SN=$sn 第 ${page.pageIndex}/${page.pageCount} 页发送失败：" +
+                        (failure ?: "未知错误")
+                )
+            }
         }
-        val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
-            "<Response><CmdType>RecordInfo</CmdType><SN>$querySn</SN>" +
-            "<DeviceID>${config.deviceId}</DeviceID><Name>${xml(config.deviceName)}</Name>" +
-            "<SumNum>${records.size}</SumNum><RecordList Num=\"${records.size}\">$items</RecordList></Response>"
-        sendXml(body)
+        val elapsed = System.currentTimeMillis() - startedAt
+        val sendElapsed = System.currentTimeMillis() - sendStart
+        Log.i(
+            TAG,
+            "RecordInfo DONE SN=$sn items=${records.size} pages=${pages.size} " +
+                "ackOk=$ackOk ackFail=$ackFail elapsed=${elapsed}ms send=${sendElapsed}ms",
+        )
+        val ackNote = if (ackFail == 0) {
+            "，SIP 应答 $ackOk/$ackOk"
+        } else {
+            "，SIP 应答 $ackOk/${pages.size}，失败 $ackFail"
+        }
+        onLog("GB28181 RecordInfo 应答：SN=$sn 共 ${records.size} 条，分 ${pages.size} 页$ackNote，耗时 ${elapsed}ms")
     }
 
     private fun handlePlaybackInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, sdp: String) {

@@ -1302,28 +1302,31 @@ class Gb28181Client(
             sendResponse(t, msg, 488, "", null)
             return
         }
-        val uLine = Regex(
-            "(?m)^u=([^:\\r\\n]+):(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}):" +
-                "(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})\\s*$"
-        ).find(sdp)
-        if (uLine == null) {
-            onLog("GB28181 回放：SDP 缺少出回放时间 u= 行")
+        val req = PlaybackSdp.parse(sdp)
+        if (req == null) {
+            onLog("GB28181 回放：SDP 解析失败（需 u=通道:类型 + t=开始秒 结束秒，兼容旧版 u=通道:开始:结束）")
             sendResponse(t, msg, 400, "", null)
             return
         }
-        val channel = uLine.groupValues[1].substringBefore("@").trim()
+        val channel = req.channel
         if (channel != config.channelId && channel != config.deviceId) {
             onLog("GB28181 回放：通道不匹配 $channel")
             sendResponse(t, msg, 404, "", null)
             return
         }
-        val start = parseGbTime(uLine.groupValues[2])
-        val end = parseGbTime(uLine.groupValues[3])
-        if (start == null || end == null || end <= start) {
+        val start = req.startWallMs
+        val end = req.endWallMs
+        if (end <= start) {
             onLog("GB28181 回放：时间范围非法")
             sendResponse(t, msg, 400, "", null)
             return
         }
+        val mode = if (req.modern2022) {
+            "2022 u=$channel:${req.playbackType} t=${req.startSec} ${req.endSec}"
+        } else {
+            "旧版 u=$channel:${formatGbTime(start)}:${formatGbTime(end)}"
+        }
+        onLog("GB28181 回放请求：$mode")
         if (rm.query(start, end).isEmpty()) {
             onLog("GB28181 回放：该时间段没有录像")
             sendResponse(t, msg, 404, "", null)
@@ -1363,31 +1366,20 @@ class Gb28181Client(
         }
         holder = session
         playback = session
-        val answer = buildPlaybackSdp(
+        val answer = PlaybackSdp.buildAnswer(
+            answerIp = publicIp ?: localIp,
+            deviceId = config.deviceId,
             mediaPort = session.localPort,
             ssrc = ssrc,
-            channel = channel,
-            start = uLine.groupValues[2],
-            end = uLine.groupValues[3],
+            request = req,
         )
         sendResponse(t, msg, 200, answer, "application/sdp")
         session.start()
-        report(TargetState.STREAMING, "在线 · 回放 ${uLine.groupValues[2]}")
-        onLog("GB28181 回放：${mediaIp ?: addr.hostAddress}:$mediaPort ssrc=$ssrc")
-    }
-
-    private fun buildPlaybackSdp(mediaPort: Int, ssrc: Int, channel: String, start: String, end: String): String = buildString {
-        val answerIp = publicIp ?: localIp
-        append("v=0\r\n")
-        append("o=${config.deviceId} 0 0 IN IP4 $answerIp\r\n")
-        append("s=Playback\r\n")
-        append("c=IN IP4 $answerIp\r\n")
-        append("t=0 0\r\n")
-        append("m=video $mediaPort RTP/AVP 96\r\n")
-        append("a=sendonly\r\n")
-        append("a=rtpmap:96 PS/90000\r\n")
-        append("y=$ssrc\r\n")
-        append("u=$channel:$start:$end\r\n")
+        report(TargetState.STREAMING, "在线 · 回放 ${formatGbTime(start)}~${formatGbTime(end)}")
+        onLog(
+            "GB28181 回放：${mediaIp ?: addr.hostAddress}:$mediaPort ssrc=$ssrc " +
+                "范围=${formatGbTime(start)}~${formatGbTime(end)}"
+        )
     }
 
     private fun tagValue(xml: String, tag: String): String? =

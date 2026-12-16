@@ -459,38 +459,44 @@ adb -s <serial> logcat -s Gb28181:I | grep -E "MESSAGE RECV|RecordInfo"
 
 ### 9.2 历史回放（Playback INVITE）
 
-平台发 INVITE，SDP 含 `s=Playback` 和 `u=<channelId>:<start>:<end>`：
+平台发 INVITE，SDP 含 `s=Playback`。支持两种时间格式：
+
+- **GB/T 28181-2022（当前平台实际使用）**：`u=<channelId>:<回放类型>`（0=all,1=manual,2=alarm,3=time），`t=<开始Unix秒> <结束Unix秒>`；
+- **兼容旧版**：`u=<channelId>:<开始ISO>:<结束ISO>`，`t=0 0`。
+
+2022 示例（平台实际下发）：
 
 ```text
 v=0
-o=... 0 0 IN IP4 <platformIp>
+o=32000000002000000000 0 0 IN IP4 172.16.240.76
 s=Playback
-c=IN IP4 <platformIp>
-t=0 0
-m=video 30000 RTP/AVP 96
+u=32000000001320000203:0
+c=IN IP4 172.16.240.76
+t=1797350400 1797386245
+m=video 31674 RTP/AVP 96 98 97
 a=recvonly
 a=rtpmap:96 PS/90000
-y=<ssrc>
-u=32000000001320000204:2026-12-15T12:00:00:2026-12-15T12:05:00
+y=1000008880
 ```
 
 处理：
 
 1. 识别 `s=Playback`（区别于实时 `s=Play`）。
-2. 解析 `u=` 的 channel/start/end；TCP 媒体、时间格式错误、无录像 → 488/404。
+2. 解析 `u=`/`t=`：2022 格式用 `t=` 的 Unix 秒转毫秒；`t=0 0` 视为全部时间；旧版 `u=` ISO 时间继续兼容；TCP 媒体、时间格式错误、无录像 → 488/400/404。
 3. 同一 GB 目标已有活跃回放会话 → `486 Busy Here`，避免 VCR 控制无法定位会话。
 4. 新建 `GbPlaybackSession`：
-   - 打开 `RecordingManager.openReader(start, end)`；
+   - 打开 `RecordingManager.openReader(start, end)`，内部自动跨所有 `.rec` 分片连续读取；
    - 分配本地 UDP RTP 端口、SSRC；
-   - 返回 200 SDP：
+   - 返回 200 SDP（2022 请求回显 `u=<channel>:<type>` 与 `t=<startSec> <endSec>`；旧版回显 ISO u 与 `t=0 0`）：
      ```text
      s=Playback
+     u=<channel>:<type>
      c=IN IP4 <localIp>
+     t=<startSec> <endSec>
      m=video <port> RTP/AVP 96
      a=sendonly
      a=rtpmap:96 PS/90000
      y=<ssrc>
-     u=<channel>:<start>:<end>
      ```
    - 启动发送线程，按媒体 PTS 实时节奏读取录像帧 → `PsMuxer` → RTP/PS 发送到平台。
 - 音频：录像里有 AAC 时，读取 raw AAC 用 ASC 构造成 ADTS 后写入同一个 PS 的音频 PES；无音频时只发视频，PSM 也使用仅视频模式。

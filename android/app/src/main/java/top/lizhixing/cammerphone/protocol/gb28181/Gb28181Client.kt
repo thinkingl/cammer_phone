@@ -25,6 +25,7 @@ import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -44,7 +45,20 @@ class Gb28181Client(
     private companion object {
         const val TAG = "Gb28181"
         const val RECORD_INFO_ACK_TIMEOUT_MS = 3000L
+        const val MOBILE_POSITION_ACK_TIMEOUT_MS = 2000L
     }
+
+    private data class MobilePositionSub(
+        val callId: String,
+        val localFrom: String,
+        val remoteTo: String,
+        val requestUri: String,
+        val deviceId: String,
+        val notifyEvent: String,
+        val intervalSec: Int,
+        val expiresAtMs: Long,
+        val nextCSeq: AtomicInteger,
+    )
 
     private val sipUser: String get() = config.username.ifBlank { config.deviceId }
 
@@ -68,6 +82,7 @@ class Gb28181Client(
     private var activeMediaSsrc = 0
 
     private val running = AtomicBoolean(false)
+    @Volatile
     private var transport: SipTransport? = null
     private var localIp: String = "0.0.0.0"
     private var localPort: Int = 0
@@ -88,7 +103,14 @@ class Gb28181Client(
             size > 64
     }
     private val cseqLock = Any()
+    private val snLock = Any()
     private val recordInfoLock = Any()
+    private val mobilePositionLock = Any()
+    private var mobilePositionSub: MobilePositionSub? = null
+    private var mobilePositionThread: Thread? = null
+    private val gpsSource: AndroidGpsSource by lazy {
+        AndroidGpsSource(context) { message -> onLog("GB28181 $message") }
+    }
     private var cseq = Random.nextInt(1, 10000)
     private var registered = false
     private var registeredCallId: String? = null
@@ -244,6 +266,7 @@ class Gb28181Client(
 
     fun stop() {
         if (!running.get()) return
+        cancelMobilePositionSubscription("设备停止")
         // 先注销，避免平台仍保留旧绑定，新的目标实例注册时被 403
         val t = transport
         if (t != null && registered) {
@@ -433,6 +456,8 @@ class Gb28181Client(
 
     private fun nextCseq(): Int = synchronized(cseqLock) { ++cseq }
 
+    private fun nextSn(): Int = synchronized(snLock) { ++sn }
+
     private fun updatePublicIp(msg: SipMessage) {
         msg.header("Via")?.let { via ->
             Regex("received=([^;\\s]+)").find(via)?.groupValues?.getOrNull(1)?.let { publicIp = it }
@@ -473,11 +498,11 @@ class Gb28181Client(
 
     private fun sendKeepalive(t: SipTransport): Boolean {
         val reqCseq = nextCseq()
-        sn++
+        val keepaliveSn = nextSn()
         val callId = newCallId()
         rememberOutbound(callId, "Keepalive 心跳")
         val body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" +
-            "<Notify><CmdType>Keepalive</CmdType><SN>$sn</SN>" +
+            "<Notify><CmdType>Keepalive</CmdType><SN>$keepaliveSn</SN>" +
             "<DeviceID>${config.deviceId}</DeviceID><Status>OK</Status></Notify>"
         val req = buildRequest(
             "MESSAGE",
@@ -670,11 +695,7 @@ class Gb28181Client(
                 report(TargetState.STREAMING, "在线，平台停止点播/对讲/回放")
             }
             "OPTIONS" -> sendResponse(t, msg, 200, "", null)
-            "SUBSCRIBE" -> {
-                val r = msg.response(200)
-                r.setHeader("Expires", "3600")
-                send(t, r)
-            }
+            "SUBSCRIBE" -> handleSubscribe(t, msg)
             "INFO" -> handlePlaybackInfo(t, msg)
             "CANCEL" -> sendResponse(t, msg, 200, "", null)
             else -> {
@@ -939,11 +960,34 @@ class Gb28181Client(
         append("y=$ssrc\r\n")
     }
 
-    private fun sendResponse(t: SipTransport, req: SipMessage, code: Int, body: String, contentType: String?) {
+    private fun sendResponse(
+        t: SipTransport,
+        req: SipMessage,
+        code: Int,
+        body: String,
+        contentType: String?,
+    ): SipMessage {
         val r = req.response(code, bodyText = body, contentType = contentType)
         val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
         r.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort$contactSuffix>")
         send(t, r)
+        return r
+    }
+
+    /** SUBSCRIBE 200 OK：按 RFC 6665/GB28181 回显 Expires 并确保带 Contact。 */
+    private fun sendSubscribeOk(
+        t: SipTransport,
+        req: SipMessage,
+        expiresSec: Int,
+        body: String = "",
+        contentType: String? = null,
+    ): SipMessage {
+        val r = req.response(200, bodyText = body, contentType = contentType)
+        r.setHeader("Expires", expiresSec.toString())
+        val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
+        r.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort$contactSuffix>")
+        send(t, r)
+        return r
     }
 
     private fun send(t: SipTransport, msg: SipMessage) {
@@ -1280,6 +1324,260 @@ class Gb28181Client(
             "，SIP 应答 $ackOk/${pages.size}，失败 $ackFail"
         }
         onLog("GB28181 RecordInfo 应答：SN=$sn 共 ${records.size} 条，分 ${pages.size} 页$ackNote，耗时 ${elapsed}ms")
+    }
+
+    private fun handleSubscribe(t: SipTransport, msg: SipMessage) {
+        val eventHeader = msg.header("Event")
+        val event = MobilePositionProtocol.eventName(eventHeader)
+        val expiresRaw = msg.header("Expires")?.trim()
+        if (!MobilePositionProtocol.isMobilePositionSubscribe(eventHeader, msg.body)) {
+            val requested = expiresRaw?.toIntOrNull()
+            val expires = if (requested != null && requested > 0) requested else 3600
+            sendSubscribeOk(t, msg, expires)
+            val eventLabel = event.ifEmpty { "-" }
+            Log.i(
+                TAG,
+                "SUBSCRIBE UNSUPPORTED event=$eventLabel call=${msg.header("Call-ID")} " +
+                    "cseq=${msg.header("CSeq")} expires=$expiresRaw body=${sipPreview(msg.body, 1000)}",
+            )
+            onLog("GB28181 收到未处理的事件订阅 Event=$eventLabel，已回 SIP 200 (Expires=$expires)")
+            return
+        }
+        val parsed = MobilePositionProtocol.parseSubscribe(msg.body, expiresRaw)
+        if (parsed.expiresSec == 0) {
+            cancelMobilePositionSubscription("平台取消订阅")
+            sendSubscribeOk(t, msg, 0)
+            Log.i(
+                TAG,
+                "MobilePosition UNSUBSCRIBE call=${msg.header("Call-ID")} cseq=${msg.header("CSeq")}",
+            )
+            onLog("GB28181 GPS 订阅已取消（Expires=0）")
+            return
+        }
+        val callId = msg.header("Call-ID")
+        val from = msg.header("From")
+        if (callId.isNullOrBlank() || from.isNullOrBlank()) {
+            sendSubscribeOk(t, msg, parsed.expiresSec)
+            Log.w(TAG, "MobilePosition SUBSCRIBE missing Call-ID/From headers=${sipHeaders(msg)}")
+            onLog("GB28181 GPS 订阅缺少 Call-ID/From，无法建立 NOTIFY 订阅")
+            return
+        }
+        val responseBody = MobilePositionProtocol.buildSubscribeResponse(
+            sn = parsed.sn ?: 1,
+            deviceId = parsed.deviceId?.takeIf { it.isNotBlank() } ?: config.deviceId,
+            intervalSec = parsed.intervalSec,
+        )
+        val response = sendSubscribeOk(
+            t,
+            msg,
+            parsed.expiresSec,
+            body = responseBody,
+            contentType = "Application/MANSCDP+xml",
+        )
+        val localFrom = response.header("To")?.takeIf { it.isNotBlank() }
+            ?: "<sip:${config.deviceId}@${config.sipDomain}>;tag=${SipMessage.randomHex(8)}"
+        val requestUri = parseSipUri(msg.header("Contact"))
+            ?: "sip:${config.platformId}@${config.sipDomain}"
+        val cseqBase = Regex("^\\s*(\\d+)")
+            .find(msg.header("CSeq") ?: "")
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: 0
+        val now = System.currentTimeMillis()
+        // 实测 KDM 的 MobilePosition 订阅 Event 头写成 Catalog；NOTIFY 的 Event 头必须
+        // 与订阅头一致（否则平台 KDSIP 按 Event 匹配不到订阅返回 481），正文 CmdType 仍为 MobilePosition。
+        val notifyEvent = event.ifEmpty { MobilePositionProtocol.EVENT_NAME }
+        val state = MobilePositionSub(
+            callId = callId,
+            localFrom = localFrom,
+            remoteTo = from,
+            requestUri = requestUri,
+            deviceId = config.deviceId,
+            notifyEvent = notifyEvent,
+            intervalSec = parsed.intervalSec,
+            expiresAtMs = now + parsed.expiresSec * 1000L,
+            nextCSeq = AtomicInteger(cseqBase + 1),
+        )
+        startMobilePositionReporting(state)
+        Log.i(
+            TAG,
+            "MobilePosition SUBSCRIBE accepted interval=${state.intervalSec}s " +
+                "expires=${parsed.expiresSec}s call=$callId cseqBase=$cseqBase " +
+                "event=${msg.header("Event") ?: "-"} notifyEvent=$notifyEvent " +
+                "localFrom=$localFrom remoteTo=$from requestUri=$requestUri " +
+                "subscribeBody=${sipPreview(msg.body, 1000)}",
+        )
+        onLog(
+            "GB28181 收到 GPS 订阅：间隔=${state.intervalSec}s 有效期=${parsed.expiresSec}s " +
+                "SN=${parsed.sn ?: "-"} DeviceID=${parsed.deviceId ?: config.deviceId}"
+        )
+        onLog("GB28181 GPS 上报已开启（间隔 ${state.intervalSec}s，Event=$notifyEvent）")
+    }
+
+    private fun startMobilePositionReporting(state: MobilePositionSub) {
+        val oldThread: Thread?
+        synchronized(mobilePositionLock) {
+            oldThread = mobilePositionThread
+            mobilePositionSub = state
+            val thread = Thread({ mobilePositionLoop(state) }, "gb-mobilepos")
+            thread.isDaemon = true
+            mobilePositionThread = thread
+            thread.start()
+        }
+        oldThread?.interrupt()
+        gpsSource.start()
+    }
+
+    private fun cancelMobilePositionSubscription(reason: String?) {
+        val state: MobilePositionSub?
+        val thread: Thread?
+        synchronized(mobilePositionLock) {
+            state = mobilePositionSub
+            thread = mobilePositionThread
+            mobilePositionSub = null
+            mobilePositionThread = null
+        }
+        thread?.interrupt()
+        gpsSource.stop()
+        if (state != null) {
+            Log.i(TAG, "MobilePosition subscription stopped call=${state.callId} reason=$reason")
+            if (reason != null) onLog("GB28181 GPS 订阅上报停止：$reason")
+        }
+    }
+
+    private fun mobilePositionLoop(state: MobilePositionSub) {
+        var nextReportAt = 0L
+        var sentCount = 0
+        var waitLogged = false
+        try {
+            while (running.get()) {
+                if (Thread.currentThread().isInterrupted) break
+                val current = synchronized(mobilePositionLock) { mobilePositionSub }
+                if (current !== state) break
+                val now = System.currentTimeMillis()
+                if (now >= state.expiresAtMs) {
+                    Log.i(TAG, "MobilePosition subscription expired call=${state.callId}")
+                    onLog("GB28181 GPS 订阅已过期（${state.intervalSec}s 间隔）")
+                    break
+                }
+                if (!gpsSource.isStarted()) {
+                    if (!gpsSource.start()) {
+                        Thread.sleep(1000)
+                        continue
+                    }
+                }
+                val fix = gpsSource.current()?.takeIf { now - it.timeMs <= AndroidGpsSource.MAX_FIX_AGE_MS }
+                if (fix == null) {
+                    if (!waitLogged) {
+                        waitLogged = true
+                        Log.i(TAG, "MobilePosition waiting for GPS fix call=${state.callId}")
+                        onLog("GB28181 GPS 等待定位…")
+                    }
+                    Thread.sleep(500)
+                    continue
+                }
+                if (now >= nextReportAt) {
+                    val notifySn = nextSn()
+                    val body = MobilePositionProtocol.buildNotify(notifySn, state.deviceId, now, fix)
+                    sendMobilePositionNotify(state, notifySn, body, fix, sentCount)
+                    sentCount++
+                    nextReportAt = now + state.intervalSec * 1000L
+                }
+                val waitMs = (nextReportAt - System.currentTimeMillis()).coerceIn(100L, 1000L)
+                Thread.sleep(waitMs)
+            }
+        } catch (_: InterruptedException) {
+            // 订阅刷新/取消/设备停止
+        } catch (e: Throwable) {
+            Log.w(TAG, "MobilePosition loop failed", e)
+            onLog("GB28181 GPS 上报异常：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            var expiredCurrent = false
+            synchronized(mobilePositionLock) {
+                if (mobilePositionSub === state) {
+                    mobilePositionSub = null
+                    mobilePositionThread = null
+                    expiredCurrent = true
+                }
+            }
+            if (expiredCurrent) gpsSource.stop()
+        }
+    }
+
+    private fun sendMobilePositionNotify(
+        state: MobilePositionSub,
+        notifySn: Int,
+        body: String,
+        fix: GpsFix,
+        sentIndex: Int,
+    ): Boolean {
+        val t = transport
+        if (t == null || !t.isAlive()) {
+            Log.w(TAG, "MobilePosition NOTIFY skipped: transport not ready call=${state.callId}")
+            return false
+        }
+        val reqCseq = state.nextCSeq.getAndIncrement()
+        val now = System.currentTimeMillis()
+        val remaining = ((state.expiresAtMs - now + 999L) / 1000L).coerceAtLeast(1L)
+        val contactSuffix = if (config.transport == GbTransport.TCP) ";transport=tcp" else ""
+        val req = SipMessage()
+        req.method = "NOTIFY"
+        req.requestUri = state.requestUri
+        req.setHeader(
+            "Via",
+            "SIP/2.0/${config.transport.name} $localIp:$localPort;rport;branch=z9hG4bK${SipMessage.randomHex(12)}",
+        )
+        req.setHeader("Max-Forwards", "70")
+        req.setHeader("From", state.localFrom)
+        req.setHeader("To", state.remoteTo)
+        req.setHeader("Call-ID", state.callId)
+        req.setHeader("CSeq", "$reqCseq NOTIFY")
+        req.setHeader("Contact", "<sip:${config.deviceId}@$localIp:$localPort$contactSuffix>")
+        req.setHeader("Event", state.notifyEvent)
+        req.setHeader("Subscription-State", "active;expires=$remaining")
+        req.setHeader("User-Agent", "CammerPhone/0.1")
+        req.setHeader("Content-Type", "Application/MANSCDP+xml")
+        req.body = body
+        rememberOutbound(state.callId, "MobilePosition NOTIFY")
+        Log.i(
+            TAG,
+            "MobilePosition SEND cseq=$reqCseq sn=$notifySn call=${state.callId} " +
+                "uri=${state.requestUri} lon=${MobilePositionProtocol.formatCoordinate(fix.longitude)} " +
+                "lat=${MobilePositionProtocol.formatCoordinate(fix.latitude)} fixTime=${fix.timeMs} " +
+                "provider=${fix.provider ?: "-"} body=$body",
+        )
+        if (runCatching { send(t, req) }.isFailure) {
+            Log.w(TAG, "MobilePosition NOTIFY send failed call=${state.callId} cseq=$reqCseq")
+            onLog("GB28181 GPS 上报发送失败")
+            return false
+        }
+        val ack = awaitResponse(state.callId, MOBILE_POSITION_ACK_TIMEOUT_MS)
+        val ok = ack != null && ack.status in 200..299
+        when {
+            ack == null -> Log.w(TAG, "MobilePosition ACK timeout call=${state.callId} cseq=$reqCseq")
+            !ok -> {
+                Log.w(TAG, "MobilePosition ACK status=${ack.status} call=${state.callId} cseq=$reqCseq")
+                onLog("GB28181 GPS 上报被平台拒绝：SIP ${ack.status}")
+            }
+            else -> Log.i(TAG, "MobilePosition ACK status=${ack.status} call=${state.callId} cseq=$reqCseq")
+        }
+        if (sentIndex == 0) {
+            val capture = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(fix.timeMs))
+            onLog(
+                "GB28181 GPS 首次上报：经度=${MobilePositionProtocol.formatCoordinate(fix.longitude)} " +
+                    "纬度=${MobilePositionProtocol.formatCoordinate(fix.latitude)} " +
+                    "速度=${String.format(Locale.US, "%.1f", fix.speedKmh)}km/h " +
+                    "定位时间=$capture" + (if (ok) "" else "（SIP 应答未确认）")
+            )
+        } else if (sentIndex % 12 == 11) {
+            onLog(
+                "GB28181 GPS 持续上报：第 ${sentIndex + 1} 次，经度=" +
+                    "${MobilePositionProtocol.formatCoordinate(fix.longitude)} 纬度=" +
+                    "${MobilePositionProtocol.formatCoordinate(fix.latitude)}"
+            )
+        }
+        return ok
     }
 
     private fun handlePlaybackInfo(t: SipTransport, msg: SipMessage) {

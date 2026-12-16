@@ -62,7 +62,15 @@ class SipMessage {
         r.setHeader("From", header("From") ?: "")
         var to = header("To") ?: ""
         if (!to.contains("tag=", true)) {
-            to = to.trimEnd('>') + ";tag=" + SipMessage.randomHex(8) + ">"
+            // ;tag 是 SIP 头域参数，必须放在 <sip:...> 的尖括号外，否则对端无法匹配对话
+            val tag = SipMessage.randomHex(8)
+            val trimmed = to.trim()
+            val close = trimmed.indexOf('>')
+            to = if (close >= 0) {
+                trimmed.substring(0, close + 1) + ";tag=" + tag + trimmed.substring(close + 1)
+            } else {
+                trimmed + ";tag=" + tag
+            }
         }
         r.setHeader("To", to)
         r.setHeader("Call-ID", header("Call-ID") ?: "")

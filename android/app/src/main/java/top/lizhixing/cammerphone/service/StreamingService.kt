@@ -1,5 +1,6 @@
 package top.lizhixing.cammerphone.service
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,6 +9,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -134,6 +136,12 @@ class StreamingService : Service() {
             if (includeMicrophone) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
+            if (!recordingOnly &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                hasLocationPermission()
+            ) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 // API 29 只接受已定义的类型位；相机/麦克风位在 30 才完整
                 type = 0
@@ -155,6 +163,16 @@ class StreamingService : Service() {
             startForeground(NOTIF_ID, notification)
         }
         foreground = true
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
     }
 
     private fun stopForegroundCompat() {

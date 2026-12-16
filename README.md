@@ -165,6 +165,16 @@ ffplay -rtsp_transport tcp rtsp://192.168.88.102:5544/cammer_phone
 - 录像独立于 GB28181，多 GB 目标共用同一份录像；空间不足时录像优先，必要时终止回放并删除片段
 - 设计、实现与自测记录：[`docs/recording.md`](docs/recording.md)
 
+## GB28181 GPS 上报
+
+响应平台 `SUBSCRIBE` 的 `MobilePosition` 订阅，通过 SIP `NOTIFY` 周期性上报 Android 定位（2022 A.2.5.6 批量格式）：
+
+- 兼容 KDM 平台把 GPS 订阅 `Event` 头写成 `Catalog` 的差异；NOTIFY 回显订阅 Event 头
+- 订阅 200 OK 携带 MANSCDP XML 应答；支持 `Expires: 0` 取消、订阅刷新、过期自动停止
+- 仅订阅期间监听定位（GPS/网络/融合/被动）；过滤过期缓存和非法坐标
+- 推流时申请定位权限，拒绝定位不阻塞推流/录像；Android 10+ 前台服务带 location 类型
+- 设计、兼容点与实测记录：[`docs/gps-mobile-position.md`](docs/gps-mobile-position.md)
+
 ## OSD 字幕
 
 两行字幕、GL 纹理叠加、预览/推流一致、实时修改不重启推流的实现和测试：

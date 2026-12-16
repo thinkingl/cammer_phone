@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.lizhixing.cammerphone.config.AppConfig
 import top.lizhixing.cammerphone.config.CameraFacing
+import top.lizhixing.cammerphone.config.TargetProtocol
 import top.lizhixing.cammerphone.service.StreamingService
 import top.lizhixing.cammerphone.ui.MainScreen
 import top.lizhixing.cammerphone.ui.theme.CammerPhoneTheme
@@ -149,6 +150,17 @@ class MainActivity : ComponentActivity() {
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
+        fun hasLocation() = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+
+        fun hasGbTarget() = config.targets.any {
+            it.enabled && it.protocol == TargetProtocol.GB28181
+        }
+
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) {
@@ -166,10 +178,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun requestPermissions() {
+        fun requestPermissions(includeLocation: Boolean = hasGbTarget()) {
             val perms = buildList {
                 add(Manifest.permission.CAMERA)
                 if (config.audio.enabled) add(Manifest.permission.RECORD_AUDIO)
+                if (includeLocation) {
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
                 if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             }
             permissionLauncher.launch(perms.toTypedArray())
@@ -179,7 +195,13 @@ class MainActivity : ComponentActivity() {
             persist(config)
             if (!hasCamera() || (config.audio.enabled && !hasMic())) {
                 pendingStart = true
-                requestPermissions()
+                requestPermissions(includeLocation = hasGbTarget())
+                return
+            }
+            // GB28181 目标需要定位权限才能响应平台 GPS 订阅；拒绝定位不阻塞推流。
+            if (hasGbTarget() && !hasLocation()) {
+                pendingStart = true
+                requestPermissions(includeLocation = true)
                 return
             }
             StreamingService.start(context)
@@ -189,7 +211,7 @@ class MainActivity : ComponentActivity() {
             persist(config)
             if (!hasCamera() || (config.audio.enabled && !hasMic())) {
                 pendingRecording = true
-                requestPermissions()
+                requestPermissions(includeLocation = false)
                 return
             }
             StreamingService.startRecording(context)

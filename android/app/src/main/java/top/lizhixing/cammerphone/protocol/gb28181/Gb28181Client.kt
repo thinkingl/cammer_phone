@@ -156,7 +156,54 @@ class Gb28181Client(
         )
     }
 
+    private fun sipPreview(text: String, limit: Int = 4000): String =
+        text.replace("\r", " ").replace("\n", " ")
+            .replace(Regex("\\s+"), " ").trim().take(limit)
+
+    private fun sipHeaders(msg: SipMessage): String =
+        msg.headers.entries.joinToString("; ") { "${it.key}: ${it.value}" }
+
+    /** 记录所有收到的 SIP 信令：logcat 保存完整头域和正文摘要，App 日志页保存可读摘要。 */
+    private fun logInbound(msg: SipMessage, addr: InetAddress, port: Int) {
+        val source = "${addr.hostAddress}:$port"
+        if (msg.status > 0) {
+            val reason = SipMessage.reason(msg.status)
+            Log.i(
+                TAG,
+                "SIP RECV RESPONSE ${msg.status} $reason from=$source " +
+                    "call=${msg.header("Call-ID")} cseq=${msg.header("CSeq")} " +
+                    "from=${msg.header("From")} to=${msg.header("To")} " +
+                    "ct=${msg.header("Content-Type")} bodyBytes=${msg.body.toByteArray(Charsets.UTF_8).size} " +
+                    "body=${sipPreview(msg.body, 2000)} headers=${sipHeaders(msg)}",
+            )
+            val bodyInfo = if (msg.body.isBlank()) "" else " body=${sipPreview(msg.body, 400)}"
+            onLog(
+                "GB28181 收到 SIP 响应 ${msg.status} $reason from=$source " +
+                    "CSeq=${msg.header("CSeq")} Call-ID=${msg.header("Call-ID")} " +
+                    "CT=${msg.header("Content-Type") ?: "-"}$bodyInfo"
+            )
+        } else {
+            val method = msg.method ?: "?"
+            val bytes = msg.body.toByteArray(Charsets.UTF_8).size
+            Log.i(
+                TAG,
+                "SIP RECV $method ${msg.requestUri} from=$source " +
+                    "call=${msg.header("Call-ID")} cseq=${msg.header("CSeq")} " +
+                    "from=${msg.header("From")} to=${msg.header("To")} " +
+                    "contact=${msg.header("Contact")} ct=${msg.header("Content-Type")} bodyBytes=$bytes " +
+                    "body=${sipPreview(msg.body, 4000)} headers=${sipHeaders(msg)}",
+            )
+            val bodyInfo = if (msg.body.isBlank()) "" else " body=${sipPreview(msg.body, 800)}"
+            onLog(
+                "GB28181 收到 SIP $method from=$source URI=${msg.requestUri} " +
+                    "CSeq=${msg.header("CSeq")} Call-ID=${msg.header("Call-ID")} " +
+                    "CT=${msg.header("Content-Type") ?: "-"} bodyBytes=${bytes}B$bodyInfo"
+            )
+        }
+    }
+
     private fun onIncoming(msg: SipMessage, addr: InetAddress, port: Int) {
+        logInbound(msg, addr, port)
         if (msg.status > 0) {
             val callId = msg.header("Call-ID")
             Log.i(TAG, "SIP response ${msg.status} cseq=${msg.header("CSeq")} call=$callId")
@@ -540,9 +587,9 @@ class Gb28181Client(
                     Log.i(
                         TAG,
                         "MESSAGE RECV missing CmdType from=${addr.hostAddress}:$port " +
-                            "raw=${msg.body.replace("\r", " ").replace("\n", " ").take(500)}",
+                            "raw=${sipPreview(msg.body, 800)}",
                     )
-                    onLog("GB28181 收到 MESSAGE 但缺少 CmdType，忽略 from=${addr.hostAddress}")
+                    onLog("GB28181 收到 MESSAGE 但缺少 CmdType，忽略 from=${addr.hostAddress} body=${sipPreview(msg.body, 800)}")
                     return
                 }
                 val querySn = Regex("<SN>(.*?)</SN>", RegexOption.DOT_MATCHES_ALL)
@@ -572,7 +619,17 @@ class Gb28181Client(
                     "Broadcast" -> Thread({
                         handleBroadcast(t, msg)
                     }, "gb-broadcast").apply { isDaemon = true; start() }
-                    else -> onLog("GB28181 忽略 MESSAGE: $cmd")
+                    else -> {
+                        Log.w(
+                            TAG,
+                            "MESSAGE UNSUPPORTED CmdType=$cmd sn=$querySn from=${addr.hostAddress}:$port " +
+                                "body=${sipPreview(msg.body, 2000)}",
+                        )
+                        onLog(
+                            "GB28181 忽略未支持的 MESSAGE: $cmd SN=$querySn " +
+                                "body=${sipPreview(msg.body, 800)}"
+                        )
+                    }
                 }
             }
             "INVITE" -> handleInvite(t, msg, addr, port)
@@ -594,7 +651,21 @@ class Gb28181Client(
                 send(t, r)
             }
             "CANCEL" -> sendResponse(t, msg, 200, "", null)
-            else -> sendResponse(t, msg, 200, "", null)
+            else -> {
+                val method = msg.method ?: "?"
+                Log.w(
+                    TAG,
+                    "SIP UNSUPPORTED method=$method from=${addr.hostAddress}:$port " +
+                        "uri=${msg.requestUri} call=${msg.header("Call-ID")} " +
+                        "cseq=${msg.header("CSeq")} body=${sipPreview(msg.body, 2000)}",
+                )
+                onLog(
+                    "GB28181 未支持的信令 $method from=${addr.hostAddress}:$port " +
+                        "CSeq=${msg.header("CSeq")} Call-ID=${msg.header("Call-ID")} " +
+                        "body=${sipPreview(msg.body, 800)}，已回 SIP 200"
+                )
+                sendResponse(t, msg, 200, "", null)
+            }
         }
     }
 
@@ -612,6 +683,7 @@ class Gb28181Client(
         val mediaIp = Regex("c=IN IP4\\s+([^\\r\\n]+)").find(sdp)?.groupValues?.getOrNull(1)?.trim()
             ?: addr.hostAddress
         val mLine = Regex("m=video\\s+(\\d+)\\s+([^\\s]+)").find(sdp) ?: run {
+            onLog("GB28181 未支持的 INVITE（SDP 缺少 m=video），回 488 body=${sipPreview(sdp, 800)}")
             sendResponse(t, msg, 488, "", null)
             return
         }

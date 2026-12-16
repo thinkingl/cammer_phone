@@ -1,5 +1,6 @@
 package top.lizhixing.cammerphone.protocol.gb28181
 
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -9,6 +10,16 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val SIP_LOG_TAG = "Gb28181"
+
+private fun rawSipPreview(data: ByteArray, limit: Int = 2000): String =
+    String(data, Charsets.UTF_8)
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(limit)
 
 /**
  * SIP 信令传输：UDP 或 TCP。
@@ -65,10 +76,20 @@ internal class UdpSipTransport(
                 try {
                     val packet = DatagramPacket(buf, buf.size)
                     socket.receive(packet)
-                    SipMessage.parse(packet.data.copyOf(packet.length))
-                        ?.let { onMessage(it, packet.address, packet.port) }
-                } catch (_: Throwable) {
+                    val raw = packet.data.copyOf(packet.length)
+                    val parsed = SipMessage.parse(raw)
+                    if (parsed != null) {
+                        onMessage(parsed, packet.address, packet.port)
+                    } else {
+                        Log.w(
+                            SIP_LOG_TAG,
+                            "SIP RECV unparsed UDP from=${packet.address?.hostAddress}:${packet.port} " +
+                                "bytes=${raw.size} raw=${rawSipPreview(raw)}",
+                        )
+                    }
+                } catch (e: Throwable) {
                     if (!running.get()) break
+                    Log.w(SIP_LOG_TAG, "SIP UDP receive error", e)
                 }
             }
         }, "gb28181-sip-udp").apply { isDaemon = true; start() }
@@ -128,10 +149,20 @@ internal class TcpSipTransport(
             try {
                 while (running.get()) {
                     val data = readFrame(stream) ?: break
-                    SipMessage.parse(data)?.let { onMessage(it, socket.inetAddress, socket.port) }
+                    val parsed = SipMessage.parse(data)
+                    if (parsed != null) {
+                        onMessage(parsed, socket.inetAddress, socket.port)
+                    } else {
+                        Log.w(
+                            SIP_LOG_TAG,
+                            "SIP RECV unparsed TCP from=${socket.inetAddress?.hostAddress}:${socket.port} " +
+                                "bytes=${data.size} raw=${rawSipPreview(data)}",
+                        )
+                    }
                 }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
                 // 连接断开由 isAlive() 暴露，生命周期线程负责重连
+                if (running.get()) Log.w(SIP_LOG_TAG, "SIP TCP receive error", e)
             } finally {
                 running.set(false)
             }

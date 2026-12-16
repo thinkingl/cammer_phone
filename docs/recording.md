@@ -442,6 +442,7 @@ class RecordingManager {
 - 分页发送/应答：`RecordInfo SEND SN=... page=x/y items=... sum=... bytes=... call=...`、`RecordInfo ACK SN=... page=x/y status=200 call=...`、`RecordInfo ACK timeout/failed ...`；
 - 汇总：`RecordInfo DONE SN=... items=... pages=... ackOk=... ackFail=... elapsed=...ms send=...ms`，App 日志输出“应答：SN=... 共 N 条，分 P 页，SIP 应答 A/P...”；
 - 非法时间、非本机通道、未启用录像、解析异常、发送异常均输出明确日志。
+- 所有收到的 GB28181 SIP 信令（请求与响应、包括 `INFO`/`NOTIFY`/`UPDATE` 等未支持方法以及无法解析的 UDP/TCP 报文）都会记录：logcat tag `Gb28181` 输出方法/状态码、来源地址端口、Request-URI、全部头域和正文摘要；App 日志页输出方法/来源/CSeq/Call-ID/正文摘要。未支持的 SIP 方法会明确标记“未支持的信令”，MESSAGE 中未支持的 CmdType 会标记“忽略未支持的 MESSAGE”并附正文。
 
 抓日志示例：
 

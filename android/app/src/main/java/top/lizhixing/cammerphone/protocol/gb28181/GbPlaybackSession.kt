@@ -83,22 +83,9 @@ class GbPlaybackSession(
     fun vcr(command: String, seekTimeMs: Long?, scale: Double?): Boolean = synchronized(lock) {
         if (stopped || !running.get()) return false
         when (command.lowercase(Locale.US)) {
-            "play" -> {
-                paused = false
-                lock.notifyAll()
-                true
-            }
-            "pause" -> {
-                paused = true
-                true
-            }
-            "resume" -> {
-                paused = false
-                baseWallNs = System.nanoTime()
-                basePtsUs = lastPtsUs
-                lock.notifyAll()
-                true
-            }
+            "play" -> applyPlayLocked(scale, seekTimeMs)
+            "pause" -> applyPauseLocked()
+            "resume" -> applyPlayLocked(null, null)
             "stop" -> {
                 stopped = true
                 requestStopLocked()
@@ -113,20 +100,63 @@ class GbPlaybackSession(
             }
             "scale" -> {
                 val s = scale ?: return false
-                if (s < 0.5 || s > 4.0) return false
-                pendingSpeed = s
+                if (!validSpeed(s)) return false
+                if (s != speed) pendingSpeed = s
                 lock.notifyAll()
                 true
             }
             "fast" -> {
-                val s = scale?.takeIf { it in 0.5..4.0 } ?: 2.0
-                pendingSpeed = s
+                val s = scale?.takeIf { validSpeed(it) } ?: 2.0
+                if (s != speed) pendingSpeed = s
                 lock.notifyAll()
                 true
             }
             "bwd" -> false
             else -> false
         }
+    }
+
+    /** MANSRTSP PLAY：可选 Scale 和 Range 起点（相对本回放起点秒数）。 */
+    fun playControl(scale: Double?, rangeStartSec: Double?): Boolean = synchronized(lock) {
+        if (stopped || !running.get()) return false
+        val seekTarget = rangeStartSec?.let {
+            if (it.isNaN() || it.isInfinite() || it < 0.0) return false
+            startWallMs + (it * 1000.0).toLong()
+        }
+        applyPlayLocked(scale, seekTarget)
+    }
+
+    /** MANSRTSP PAUSE。 */
+    fun pauseControl(): Boolean = synchronized(lock) {
+        if (stopped || !running.get()) return false
+        applyPauseLocked()
+    }
+
+    private fun validSpeed(s: Double): Boolean = s >= 0.25 && s <= 4.0
+
+    private fun applyPauseLocked(): Boolean {
+        paused = true
+        lock.notifyAll()
+        return true
+    }
+
+    private fun applyPlayLocked(scale: Double?, seekTimeMs: Long?): Boolean {
+        if (scale != null && !validSpeed(scale)) return false
+        if (seekTimeMs != null && (seekTimeMs < startWallMs || seekTimeMs > endWallMs)) {
+            return false
+        }
+        val wasPaused = paused
+        if (seekTimeMs != null) pendingSeekMs = seekTimeMs
+        val speedChanged = scale != null && scale != speed
+        if (speedChanged) pendingSpeed = scale
+        paused = false
+        // 恢复/变速/跳转后重新锚定当前发送进度，避免暂停后突发补帧或倍速计算使用旧基准。
+        if (wasPaused || seekTimeMs != null || speedChanged) {
+            baseWallNs = System.nanoTime()
+            basePtsUs = lastPtsUs
+        }
+        lock.notifyAll()
+        return true
     }
 
     private fun requestStop() {

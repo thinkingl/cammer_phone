@@ -507,6 +507,49 @@ y=1000008880
 
 ### 9.3 VCR 控制
 
+#### 9.3.1 SIP INFO + MANSRTSP（平台实际回放控制方式）
+
+平台在回放会话内通过 `INFO`（`Content-Type: application/MANSRTSP`）发送控制命令，当前实现支持：
+
+```text
+PLAY RTSP/1.0
+CSeq: 2
+Scale: 2.00
+```
+
+```text
+PLAY RTSP/1.0
+CSeq: 1
+Scale: 0.50
+```
+
+```text
+PAUSE RTSP/1.0
+CSeq: 1
+PauseTime: now
+```
+
+```text
+PLAY RTSP/1.0
+CSeq: 4
+Range: npt=100-
+```
+
+```text
+TEARDOWN RTSP/1.0
+CSeq: 3
+```
+
+处理规则：
+
+- `PLAY`：支持 `Scale`（0.25/0.5/1/2/4，范围 0.25~4.0）调整发送节奏；`Range: npt=now-` 从暂停位置恢复；`Range: npt=<秒>-` 相对本回放起点跳转；变速/恢复后重新锚定发送时钟，不突发补帧。
+- `PAUSE`：暂停发送，保留回放会话与读取位置；恢复后从暂停位置继续。
+- `TEARDOWN`：停止回放并释放资源。
+- 其他/非法 MANSRTSP 命令记录日志，SIP 仍回 200（平台不会因此挂断正在播放的会话）。
+- 支持暂停/继续、变速、Seek；倒放 `Scale < 0` 仍不支持（记录未接受）。
+
+#### 9.3.2 MESSAGE DeviceControl VCR（兼容）
+
 平台 MESSAGE `CmdType=DeviceControl` 带 `<VCR>`：
 
 ```xml
@@ -532,7 +575,7 @@ y=1000008880
 | `Resume` | 从暂停位置继续 | 非暂停时幂等或 OK |
 | `Stop` | 停止回放并释放 reader | 之后 VCR 返回错误 |
 | `Seek` | 跳到 `SeekTime` 最近的关键帧 | 超出录像范围/无录像 → 拒绝 |
-| `Scale` | 0.5 / 1 / 2 / 4 倍速 | 其他值 → 拒绝 |
+| `Scale` | 0.25 / 0.5 / 1 / 2 / 4 倍速 | 范围 0.25~4.0，其他值 → 拒绝 |
 | `Fast` | 正向 2x/4x（按参数或默认 2x） | 不支持的值 → 拒绝 |
 | `Bwd` | 倒放 | **v1 拒绝**（PS/RTP 反向时间戳和 seek 复杂度高） |
 
@@ -692,6 +735,7 @@ Control        → PlaybackSession.pause/resume/seek/scale
 - `RecordingStorageTest`：循环覆盖、最旧片段删除、播放中 refCount 保护、minFree 停止。
 - `RecordingCatalogTest`：时间范围重叠查询、跨片段、当前片段。
 - `PlaybackSessionTest`：Play/Pause/Resume/Seek/Scale/Stop、结束、非法命令状态机。
+- `PlaybackSdpTest` / `PlaybackControlTest`：2022/旧版回放 SDP 解析应答，MANSRTSP PLAY Scale/Range、PAUSE、TEARDOWN 解析。
 - `RecordInfoProtocolTest`：RecordInfo 查询参数解析、可选条件过滤、规范字段顺序/XML 转义、空结果格式、分页与字节上限、VCR 响应。
 - `RecordingMergeTest`：内部连续同编码片段合并、时间间隔拆分、分辨率/fps/SPS/PPS/音频参数变化拆分、乱序/零时长处理。
 - `PsPlaybackTest`：录像帧 → PS → RTP 解析回 H.264/AAC，A/V PTS 连续。

@@ -675,6 +675,7 @@ class Gb28181Client(
                 r.setHeader("Expires", "3600")
                 send(t, r)
             }
+            "INFO" -> handlePlaybackInfo(t, msg)
             "CANCEL" -> sendResponse(t, msg, 200, "", null)
             else -> {
                 val method = msg.method ?: "?"
@@ -1279,6 +1280,48 @@ class Gb28181Client(
             "，SIP 应答 $ackOk/${pages.size}，失败 $ackFail"
         }
         onLog("GB28181 RecordInfo 应答：SN=$sn 共 ${records.size} 条，分 ${pages.size} 页$ackNote，耗时 ${elapsed}ms")
+    }
+
+    private fun handlePlaybackInfo(t: SipTransport, msg: SipMessage) {
+        val ctl = PlaybackControlProtocol.parseManSrtsp(msg.body)
+        if (ctl == null) {
+            Log.w(
+                TAG,
+                "INFO UNSUPPORTED from=${msg.header("From")} body=${sipPreview(msg.body, 1000)}",
+            )
+            onLog("GB28181 未支持的 INFO 信令 body=${sipPreview(msg.body, 400)}，已回 SIP 200")
+            sendResponse(t, msg, 200, "", null)
+            return
+        }
+        val session = playback
+        val detail: String
+        val ok: Boolean
+        when (ctl.method) {
+            "PLAY" -> {
+                ok = session?.playControl(ctl.scale, ctl.rangeStartSec) ?: false
+                detail = buildString {
+                    append("PLAY")
+                    ctl.scale?.let { append(" Scale=${"%.2f".format(Locale.US, it)}") }
+                    ctl.rangeRaw?.let { append(" Range=$it") }
+                    if (ctl.rangeIsNow) append(" (now)")
+                }
+            }
+            "PAUSE" -> {
+                ok = session?.pauseControl() ?: false
+                detail = "PAUSE"
+            }
+            "TEARDOWN" -> {
+                ok = session?.vcr("stop", null, null) ?: false
+                detail = "TEARDOWN"
+            }
+            else -> {
+                ok = false
+                detail = ctl.method
+            }
+        }
+        Log.i(TAG, "PlaybackControl $detail ok=$ok session=${session != null} body=${sipPreview(msg.body, 500)}")
+        onLog("GB28181 回放控制：$detail -> ${if (ok) "OK" else "未接受（无会话或不支持）"}")
+        sendResponse(t, msg, 200, "", null)
     }
 
     private fun handlePlaybackInvite(t: SipTransport, msg: SipMessage, addr: InetAddress, sdp: String) {

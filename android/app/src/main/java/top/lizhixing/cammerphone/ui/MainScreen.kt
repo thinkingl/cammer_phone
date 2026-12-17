@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.AnnotatedString
@@ -123,6 +125,7 @@ fun MainScreen(
     onRecordingToggle: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
     onPreviewView: (TextureView?) -> Unit,
+    onScanSurface: (Surface?) -> Boolean,
 ) {
     var tab by remember { mutableStateOf(0) }
     BoxWithConstraints(
@@ -223,7 +226,7 @@ fun MainScreen(
                         onPreviewView = onPreviewView,
                     )
                     1 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        TargetsTab(config, state, onTargetsChanged)
+                        TargetsTab(config, state, onTargetsChanged, onScanSurface)
                     }
                     2 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
                         ParamsTab(config, state, onConfigChange)
@@ -904,9 +907,12 @@ private fun TargetsTab(
     config: AppConfig,
     state: StreamState,
     onTargetsChanged: (AppConfig) -> Unit,
+    onScanSurface: (Surface?) -> Boolean,
 ) {
+    val context = LocalContext.current
     var page by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
+    var showScan by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<PushTarget?>(null) }
 
     LaunchedEffect(config.targets.size) {
@@ -920,19 +926,33 @@ private fun TargetsTab(
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (config.targets.isNotEmpty()) {
-            TargetChipRow(
-                targets = config.targets,
-                selected = page,
-                statuses = statuses,
-                onSelect = {
-                    page = it
-                    draft = null
-                },
-                onAdd = { showAdd = true },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    TargetChipRow(
+                        targets = config.targets,
+                        selected = page,
+                        statuses = statuses,
+                        onSelect = {
+                            page = it
+                            draft = null
+                        },
+                        onAdd = { showAdd = true },
+                    )
+                }
+                TextButton(
+                    onClick = { showScan = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("扫码添加", color = WebPrimary) }
+            }
         }
         if (target == null) {
-            EmptyTargetCard(onAdd = { showAdd = true })
+            EmptyTargetCard(
+                onAdd = { showAdd = true },
+                onScanAdd = { showScan = true },
+            )
         } else {
             Box(Modifier.weight(1f)) {
                 TargetCard(
@@ -970,6 +990,30 @@ private fun TargetsTab(
                 page = list.lastIndex
                 draft = null
                 showAdd = false
+            },
+        )
+    }
+    if (showScan) {
+        QrAddTargetDialog(
+            config = config,
+            existingPipelineFront = if (state.running || state.starting) {
+                config.video.facing == CameraFacing.FRONT
+            } else {
+                null
+            },
+            onScanSurface = onScanSurface,
+            onDismiss = { showScan = false },
+            onAdd = { t ->
+                val list = config.targets + t
+                onTargetsChanged(config.copy(targets = list))
+                page = list.lastIndex
+                draft = null
+                showScan = false
+                Toast.makeText(
+                    context,
+                    "已扫码添加目标：${t.name.ifBlank { "未命名" }}",
+                    Toast.LENGTH_SHORT,
+                ).show()
             },
         )
     }
@@ -1030,7 +1074,7 @@ private fun TargetChipRow(
 }
 
 @Composable
-private fun EmptyTargetCard(onAdd: () -> Unit) {
+private fun EmptyTargetCard(onAdd: () -> Unit, onScanAdd: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(0.5.dp, WebBorder),
@@ -1043,8 +1087,13 @@ private fun EmptyTargetCard(onAdd: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = WebTextSecondary,
             )
-            Button(onClick = onAdd, shape = RoundedCornerShape(8.dp)) {
-                Text("+ 添加目标")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAdd, shape = RoundedCornerShape(8.dp)) {
+                    Text("+ 添加目标")
+                }
+                OutlinedButton(onClick = onScanAdd, shape = RoundedCornerShape(8.dp)) {
+                    Text("扫码添加")
+                }
             }
         }
     }

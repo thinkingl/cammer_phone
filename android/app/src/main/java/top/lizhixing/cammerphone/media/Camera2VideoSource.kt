@@ -102,6 +102,11 @@ class Camera2VideoSource(
     @Volatile
     private var previewSurface: Surface? = null
 
+    /** 扫码预览等临时附加的相机输出 Surface；重新创建 capture session 时加入 target 列表。 */
+    @Volatile
+    private var auxiliarySurface: Surface? = null
+    private var sessionGeneration = 0
+
     /** GL 渲染器交给 Camera2 的输出 Surface；切换摄像头时复用。 */
     private var inputSurface: Surface? = null
 
@@ -147,6 +152,20 @@ class Camera2VideoSource(
     fun setPreviewSurface(surface: Surface?) {
         previewSurface = surface
         renderer?.setPreviewSurface(surface)
+    }
+
+    /**
+     * 临时附加/移除一个预览 Surface（扫码用）。只重建 capture session，不重开相机、
+     * 不重启编码器，推流与录像不中断。
+     */
+    fun setAuxiliaryPreviewSurface(surface: Surface?) {
+        if (auxiliarySurface === surface) return
+        auxiliarySurface = surface
+        handler?.post {
+            if (!running.get()) return@post
+            val input = inputSurface ?: return@post
+            if (opened) createSession(input)
+        }
     }
 
     fun requestKeyFrame() {
@@ -501,14 +520,24 @@ class Camera2VideoSource(
         }
     }
 
+    private fun captureTargets(inputSurface: Surface): List<Surface> = buildList {
+        add(inputSurface)
+        auxiliarySurface?.takeIf { it.isValid && it != inputSurface }?.let { add(it) }
+    }
+
     private fun createSession(inputSurface: Surface) {
         val d = device ?: return
+        val old = session
+        session = null
+        runCatching { old?.stopRepeating() }
+        runCatching { old?.close() }
+        val generation = ++sessionGeneration
         try {
             @Suppress("DEPRECATION")
-            d.createCaptureSession(listOf(inputSurface), object : CameraCaptureSession.StateCallback() {
+            d.createCaptureSession(captureTargets(inputSurface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
-                    if (!running.get()) {
-                        s.close()
+                    if (!running.get() || generation != sessionGeneration) {
+                        runCatching { s.close() }
                         return
                     }
                     session = s
@@ -516,7 +545,15 @@ class Camera2VideoSource(
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    onError("创建相机会话失败")
+                    if (generation != sessionGeneration || !running.get()) return
+                    // 多 Surface 会话失败时退回仅编码器 target，优先保证推流不中断
+                    if (auxiliarySurface != null) {
+                        Log.w(TAG, "capture session with auxiliary surface failed, retry encoder only")
+                        auxiliarySurface = null
+                        createSession(inputSurface)
+                    } else {
+                        onError("创建相机会话失败")
+                    }
                 }
             }, handler)
         } catch (t: Throwable) {
@@ -529,7 +566,7 @@ class Camera2VideoSource(
         val d = device ?: return
         try {
             val builder = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                addTarget(inputSurface)
+                captureTargets(inputSurface).forEach { addTarget(it) }
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
@@ -655,6 +692,8 @@ class Camera2VideoSource(
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         pendingVideo = null
+        sessionGeneration++
+        auxiliarySurface = null
         runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         session = null

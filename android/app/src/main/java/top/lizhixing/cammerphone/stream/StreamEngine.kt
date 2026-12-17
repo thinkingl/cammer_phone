@@ -63,6 +63,21 @@ class StreamEngine(
         camera?.setPreviewSurface(surface)
     }
 
+    /**
+     * 扫码预览挂到当前相机管线（不打断推流/录像）；没有运行中的相机时返回 false，
+     * 由扫码界面自行打开独立相机会话。
+     */
+    fun setQrScanSurface(surface: Surface?): Boolean {
+        val cam = camera
+        if (surface != null) {
+            if (!running.get() || cam == null) return false
+            cam.setAuxiliaryPreviewSurface(surface)
+            return true
+        }
+        cam?.setAuxiliaryPreviewSurface(null)
+        return cam != null
+    }
+
     fun start(config: AppConfig) {
         if (running.get()) {
             currentConfig = config

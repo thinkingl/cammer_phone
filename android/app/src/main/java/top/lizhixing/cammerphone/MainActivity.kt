@@ -281,6 +281,7 @@ class MainActivity : ComponentActivity() {
             onRecordingToggle = ::toggleRecording,
             onPreviewSurface = { surface: Surface? -> engine.setPreviewSurface(surface) },
             onPreviewView = { view -> previewView = view },
+            onScanSurface = { surface: Surface? -> engine.setQrScanSurface(surface) },
         )
     }
 }

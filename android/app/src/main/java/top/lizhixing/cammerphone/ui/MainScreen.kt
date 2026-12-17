@@ -1,6 +1,7 @@
 package top.lizhixing.cammerphone.ui
 
 import android.graphics.SurfaceTexture
+import android.media.Image
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
@@ -125,7 +126,7 @@ fun MainScreen(
     onRecordingToggle: () -> Unit,
     onPreviewSurface: (Surface?) -> Unit,
     onPreviewView: (TextureView?) -> Unit,
-    onScanSurface: (Surface?) -> Boolean,
+    onScanFrameListener: (((Image) -> Unit)?) -> Boolean,
 ) {
     var tab by remember { mutableStateOf(0) }
     BoxWithConstraints(
@@ -226,7 +227,7 @@ fun MainScreen(
                         onPreviewView = onPreviewView,
                     )
                     1 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        TargetsTab(config, state, onTargetsChanged, onScanSurface)
+                        TargetsTab(config, state, onTargetsChanged, onScanFrameListener)
                     }
                     2 -> Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
                         ParamsTab(config, state, onConfigChange)
@@ -907,7 +908,7 @@ private fun TargetsTab(
     config: AppConfig,
     state: StreamState,
     onTargetsChanged: (AppConfig) -> Unit,
-    onScanSurface: (Surface?) -> Boolean,
+    onScanFrameListener: (((Image) -> Unit)?) -> Boolean,
 ) {
     val context = LocalContext.current
     var page by remember { mutableStateOf(0) }
@@ -1001,7 +1002,7 @@ private fun TargetsTab(
             } else {
                 null
             },
-            onScanSurface = onScanSurface,
+            onScanFrameListener = onScanFrameListener,
             onDismiss = { showScan = false },
             onAdd = { t ->
                 val list = config.targets + t

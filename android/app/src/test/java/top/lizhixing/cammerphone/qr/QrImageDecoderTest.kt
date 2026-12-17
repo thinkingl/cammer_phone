@@ -62,6 +62,28 @@ class QrImageDecoderTest {
     }
 
     @Test
+    fun `decodes yuv luma and auto rotates`() {
+        val payload = "{\"schema\":\"cammerphone.target\",\"version\":1}"
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 300, 300)
+        val w = matrix.width
+        val h = matrix.height
+        val luma = ByteArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            if (matrix[x, y]) 0 else 255.toByte()
+        }
+        assertEquals(payload, QrImageDecoder.decodeLuma(luma, w, h))
+        // 顺时针转 90° 后的 Y 平面
+        val rotated = ByteArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                rotated[x * h + (h - 1 - y)] = luma[y * w + x]
+            }
+        }
+        assertEquals(payload, QrImageDecoder.decodeLumaAutoRotate(rotated, h, w))
+    }
+
+    @Test
     fun `returns null for blank or invalid input`() {
         assertNull(QrImageDecoder.decodeArgb(IntArray(100) { 0xFFFFFFFF.toInt() }, 10, 10))
         assertNull(QrImageDecoder.decodeArgb(IntArray(0), 0, 0))

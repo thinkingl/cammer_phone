@@ -14,6 +14,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.hardware.display.DisplayManager
+import android.media.Image
+import android.media.ImageReader
 import android.os.Handler
 import android.view.OrientationEventListener
 import android.view.WindowManager
@@ -102,10 +104,15 @@ class Camera2VideoSource(
     @Volatile
     private var previewSurface: Surface? = null
 
-    /** 扫码预览等临时附加的相机输出 Surface；重新创建 capture session 时加入 target 列表。 */
-    @Volatile
-    private var auxiliarySurface: Surface? = null
+    /**
+     * 常驻低分辨率 YUV 分析流：用于在推流/录像期间直接读取相机采集帧（例如扫码），
+     * 不需要重建 capture session，也不会打断编码/推流。
+     */
+    private var analysisReader: ImageReader? = null
+    private var retiringAnalysisReader: ImageReader? = null
     private var sessionGeneration = 0
+    @Volatile
+    private var analysisFrameListener: ((Image) -> Unit)? = null
 
     /** GL 渲染器交给 Camera2 的输出 Surface；切换摄像头时复用。 */
     private var inputSurface: Surface? = null
@@ -155,17 +162,12 @@ class Camera2VideoSource(
     }
 
     /**
-     * 临时附加/移除一个预览 Surface（扫码用）。只重建 capture session，不重开相机、
-     * 不重启编码器，推流与录像不中断。
+     * 设置/清除原始相机采集帧监听（按需附加 YUV ImageReader 分析流，不经过 OSD/GL）。
+     * 只在扫码期间重建一次 capture session，平时不增加相机输出负担。
      */
-    fun setAuxiliaryPreviewSurface(surface: Surface?) {
-        if (auxiliarySurface === surface) return
-        auxiliarySurface = surface
-        handler?.post {
-            if (!running.get()) return@post
-            val input = inputSurface ?: return@post
-            if (opened) createSession(input)
-        }
+    fun setAnalysisFrameListener(listener: ((Image) -> Unit)?) {
+        analysisFrameListener = listener
+        handler?.post { updateAnalysisStream() }
     }
 
     fun requestKeyFrame() {
@@ -520,13 +522,80 @@ class Camera2VideoSource(
         }
     }
 
+    private fun chooseAnalysisSize(chars: CameraCharacteristics): Size {
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
+        if (sizes.isEmpty()) return Size(1280, 720)
+        val maxArea = 1280L * 720L
+        val fitting = sizes.filter {
+            it.width >= 640 && it.height >= 480 && it.width.toLong() * it.height <= maxArea
+        }
+        return fitting.maxByOrNull { it.width.toLong() * it.height }
+            ?: sizes.minByOrNull { abs(it.width.toLong() * it.height - maxArea) }
+            ?: Size(1280, 720)
+    }
+
+    private fun createAnalysisReader(): ImageReader? {
+        val id = cameraId
+        val chars = runCatching { manager.getCameraCharacteristics(id ?: return null) }.getOrNull()
+        val size = chars?.let { chooseAnalysisSize(it) } ?: Size(1280, 720)
+        return runCatching {
+            ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).also { reader ->
+                reader.setOnImageAvailableListener({ r -> handleAnalysisImage(r) }, handler)
+            }
+        }.onFailure {
+            Log.w(TAG, "create analysis reader ${size.width}x${size.height} failed", it)
+        }.getOrNull()
+    }
+
+    private fun updateAnalysisStream() {
+        if (!running.get() || !opened) return
+        val input = inputSurface ?: return
+        val wanted = analysisFrameListener != null
+        if (wanted) {
+            if (analysisReader != null) return
+            analysisReader = createAnalysisReader() ?: return
+            Log.i(TAG, "attach analysis stream ${analysisReader?.width}x${analysisReader?.height}")
+            createSession(input)
+        } else {
+            val reader = analysisReader ?: return
+            analysisReader = null
+            retiringAnalysisReader = reader
+            Log.i(TAG, "detach analysis stream")
+            createSession(input)
+        }
+    }
+
+    private fun handleAnalysisImage(reader: ImageReader) {
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
+        try {
+            analysisFrameListener?.invoke(image)
+        } catch (t: Throwable) {
+            Log.w(TAG, "analysis frame listener failed", t)
+        } finally {
+            runCatching { image.close() }
+        }
+    }
+
     private fun captureTargets(inputSurface: Surface): List<Surface> = buildList {
         add(inputSurface)
-        auxiliarySurface?.takeIf { it.isValid && it != inputSurface }?.let { add(it) }
+        analysisReader?.let { reader ->
+            runCatching { reader.surface }.getOrNull()?.let { add(it) }
+        }
+    }
+
+    private fun closeRetiringAnalysisReader() {
+        val reader = retiringAnalysisReader ?: return
+        retiringAnalysisReader = null
+        runCatching { reader.setOnImageAvailableListener(null, null) }
+        runCatching { reader.close() }
     }
 
     private fun createSession(inputSurface: Surface) {
         val d = device ?: return
+        if (analysisFrameListener != null && analysisReader == null) {
+            analysisReader = createAnalysisReader() ?: return
+        }
         val old = session
         session = null
         runCatching { old?.stopRepeating() }
@@ -541,15 +610,20 @@ class Camera2VideoSource(
                         return
                     }
                     session = s
+                    closeRetiringAnalysisReader()
                     startPreview(s, inputSurface)
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     if (generation != sessionGeneration || !running.get()) return
-                    // 多 Surface 会话失败时退回仅编码器 target，优先保证推流不中断
-                    if (auxiliarySurface != null) {
-                        Log.w(TAG, "capture session with auxiliary surface failed, retry encoder only")
-                        auxiliarySurface = null
+                    closeRetiringAnalysisReader()
+                    // 多输出流失败时退回仅编码器 target，优先保证推流/录像不中断
+                    val failedReader = analysisReader
+                    if (failedReader != null) {
+                        analysisReader = null
+                        runCatching { failedReader.setOnImageAvailableListener(null, null) }
+                        runCatching { failedReader.close() }
+                        Log.w(TAG, "capture session with analysis stream failed, retry encoder only")
                         createSession(inputSurface)
                     } else {
                         onError("创建相机会话失败")
@@ -693,12 +767,16 @@ class Camera2VideoSource(
         if (!running.compareAndSet(true, false)) return
         pendingVideo = null
         sessionGeneration++
-        auxiliarySurface = null
+        analysisFrameListener = null
+        closeRetiringAnalysisReader()
         runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         session = null
         runCatching { device?.close() }
         device = null
+        runCatching { analysisReader?.setOnImageAvailableListener(null, null) }
+        runCatching { analysisReader?.close() }
+        analysisReader = null
         renderer?.release()
         renderer = null
         runCatching { inputSurface?.release() }

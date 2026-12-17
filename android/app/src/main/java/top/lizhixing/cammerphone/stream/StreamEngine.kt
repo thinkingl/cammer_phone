@@ -1,6 +1,7 @@
 package top.lizhixing.cammerphone.stream
 
 import android.content.Context
+import android.media.Image
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
@@ -64,17 +65,18 @@ class StreamEngine(
     }
 
     /**
-     * 扫码预览挂到当前相机管线（不打断推流/录像）；没有运行中的相机时返回 false，
-     * 由扫码界面自行打开独立相机会话。
+     * 扫码直接消费当前相机采集的原始 YUV 帧（不经过 OSD/GL，不重开相机、不改
+     * capture session，因此不会中断推流/录像）。没有运行中的相机时返回 false，
+     * 由扫码界面独立打开后置相机。
      */
-    fun setQrScanSurface(surface: Surface?): Boolean {
+    fun setQrScanFrameListener(listener: ((Image) -> Unit)?): Boolean {
         val cam = camera
-        if (surface != null) {
+        if (listener != null) {
             if (!running.get() || cam == null) return false
-            cam.setAuxiliaryPreviewSurface(surface)
+            cam.setAnalysisFrameListener(listener)
             return true
         }
-        cam?.setAuxiliaryPreviewSurface(null)
+        cam?.setAnalysisFrameListener(null)
         return cam != null
     }
 

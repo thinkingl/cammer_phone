@@ -104,7 +104,10 @@ App 对未知的额外字段忽略，便于向前兼容；未知 `protocol`、�
 4. 重复目标不重复添加，提示“已存在相同目标：xxx”：
    - RTSP：`url`（忽略首尾空白）相同；
    - GB28181：`platformIp` + `platformPort` + `deviceId` + `channelId` 相同。
-5. 扫码期间如果 App 正在使用相机推流/录像，扫码预览会附加到现有相机会话，不停止推流/录像；App 未推流/录像时使用后置相机独立扫码。
+5. 扫码期间：
+   - **App 正在推流/录像**：按需向既有相机附加一条低分辨率 YUV 分析流，直接消费相机采集帧；不重开相机、不关闭编码器、不重建 GL/编码管线，不经过 OSD/性能面板，推流和录像会话保持运行。扫码关闭后移除分析流。
+   - **App 未推流/录像**：打开后置相机 + ImageReader YUV 帧独立扫码。
+   - 取景框由相机 Y 平面按屏幕方向旋转生成灰度预览；方向由控制器处理，不依赖 View 变换。解析和预览都直接使用同一份 YUV 采集帧，避免预览位图缩放/旋转导致漏检。
 
 ## 5. 平台侧生成工具参考
 
@@ -134,5 +137,7 @@ App 对未知的额外字段忽略，便于向前兼容；未知 `protocol`、�
 - 编解码：`android/app/src/main/java/top/lizhixing/cammerphone/config/TargetQrCodec.kt`
 - 扫码界面：`android/app/src/main/java/top/lizhixing/cammerphone/ui/QrScanDialog.kt`
 - 相机与二维码解码：`android/app/src/main/java/top/lizhixing/cammerphone/qr/QrScannerController.kt`、`QrImageDecoder.kt`
-- 相机复用：`Camera2VideoSource.setAuxiliaryPreviewSurface` + `StreamEngine.setQrScanSurface`（推流/录像中附加预览 target，不重启编码器）
-- 单元测试：`TargetQrCodecTest`（全字段 GB/RTSP 编解码、默认值、KDM 风格数字字符串、字段/范围/协议/版本错误、重复判断）、`QrImageDecoderTest`（ZXing 生成 QR 解码、90° 旋转兜底）。
+- 相机采集帧复用：`Camera2VideoSource.setAnalysisFrameListener`（按需附加 YUV_420_888 `ImageReader` 分析 target，仅重建 capture session，不关闭相机/编码器/推流）+ `StreamEngine.setQrScanFrameListener`
+- 二维码解码：`QrImageDecoder.decodeLumaAutoRotate`（Y 平面直接解码，0/90/180/270° 兜底）；`QrScannerController` 处理 YUV 采集帧、预览灰度 Bitmap、权限与独立相机生命周期
+- 单元测试：`TargetQrCodecTest`（全字段 GB/RTSP 编解码、默认值、KDM 风格数字字符串、字段/范围/协议/版本错误、重复判断）、`QrImageDecoderTest`（ZXing 生成 QR 解码、90° 旋转兜底、Y 平面解码与旋转兜底）。
+- 实机验证（2026-12-17，MIX）：平板锁屏显示测试二维码，手机实扫并自动添加 RTSP / GB28181 目标（中文名称、TCP、密码、报警通道等全字段正确）；录像中扫码/重复扫码均提示正确，录像与推流保持运行；扫码取景框方向已修正。

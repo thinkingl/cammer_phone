@@ -3,19 +3,19 @@ package top.lizhixing.cammerphone.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.Image
 import android.os.SystemClock
-import android.view.Surface
-import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,9 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -62,7 +63,7 @@ import top.lizhixing.cammerphone.ui.theme.WebTextSecondary
 fun QrAddTargetDialog(
     config: AppConfig,
     existingPipelineFront: Boolean?,
-    onScanSurface: (Surface?) -> Boolean,
+    onScanFrameListener: (((Image) -> Unit)?) -> Boolean,
     onDismiss: () -> Unit,
     onAdd: (PushTarget) -> Unit,
 ) {
@@ -167,7 +168,7 @@ fun QrAddTargetDialog(
                     QrCameraPreview(
                         modifier = Modifier.fillMaxWidth().height(320.dp),
                         existingPipelineFront = existingPipelineFront,
-                        onScanSurface = onScanSurface,
+                        onScanFrameListener = onScanFrameListener,
                         onDecoded = ::handleScanned,
                         onError = { error = it },
                     )
@@ -200,18 +201,30 @@ fun QrAddTargetDialog(
 private fun QrCameraPreview(
     modifier: Modifier,
     existingPipelineFront: Boolean?,
-    onScanSurface: (Surface?) -> Boolean,
+    onScanFrameListener: (((Image) -> Unit)?) -> Boolean,
     onDecoded: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val decodedState = rememberUpdatedState(onDecoded)
     val errorState = rememberUpdatedState(onError)
-    val surfaceState = rememberUpdatedState(onScanSurface)
+    val frameListenerState = rememberUpdatedState(onScanFrameListener)
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
     val controllerRef = remember { arrayOfNulls<QrScannerController>(1) }
 
     DisposableEffect(Unit) {
+        val controller = QrScannerController(
+            context = context,
+            existingPipelineFront = existingPipelineFront,
+            attachExistingListener = { listener -> frameListenerState.value(listener) },
+            onPreview = { bitmap -> preview = bitmap },
+            onDecoded = { text -> decodedState.value(text) },
+            onError = { message -> errorState.value(message) },
+        )
+        controllerRef[0] = controller
+        controller.start()
         onDispose {
-            controllerRef[0]?.release()
+            controller.release()
             controllerRef[0] = null
         }
     }
@@ -220,27 +233,21 @@ private fun QrCameraPreview(
         modifier = modifier.background(Color.Black, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    val c = QrScannerController(
-                        context = ctx,
-                        textureView = this,
-                        existingPipelineFront = existingPipelineFront,
-                        attachExisting = { s -> surfaceState.value(s) },
-                        onDecoded = { text -> decodedState.value(text) },
-                        onError = { msg -> errorState.value(msg) },
-                    )
-                    controllerRef[0] = c
-                    c.start()
-                }
-            },
-            onRelease = {
-                controllerRef[0]?.release()
-                controllerRef[0] = null
-            },
-        )
+        val bitmap = preview
+        if (bitmap != null) {
+            ComposeImage(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "扫码取景",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                "正在启动相机…",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height

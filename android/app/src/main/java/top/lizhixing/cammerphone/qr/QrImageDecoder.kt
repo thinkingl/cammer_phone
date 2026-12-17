@@ -4,6 +4,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 
@@ -26,6 +27,44 @@ object QrImageDecoder {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /** 从相机 Y 平面（YUV_420_888 的 luminance）解码二维码。 */
+    fun decodeLuma(luma: ByteArray, width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0 || luma.size < width * height) return null
+        return try {
+            val source = PlanarYUVLuminanceSource(luma, width, height, 0, 0, width, height, false)
+            val bitmap = BinaryBitmap(HybridBinarizer(source))
+            val reader = MultiFormatReader().apply { setHints(hints) }
+            reader.decodeWithState(bitmap).text
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Y 平面依次尝试 0/90/180/270 度方向，兼容相机 sensor 方向。 */
+    fun decodeLumaAutoRotate(luma: ByteArray, width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0 || luma.size < width * height) return null
+        decodeLuma(luma, width, height)?.let { return it }
+        var current = luma
+        var w = width
+        var h = height
+        repeat(3) {
+            val rotated = ByteArray(w * h)
+            // 顺时针旋转 90°：新画布 h x w
+            for (y in 0 until h) {
+                val srcRow = y * w
+                for (x in 0 until w) {
+                    rotated[x * h + (h - 1 - y)] = current[srcRow + x]
+                }
+            }
+            current = rotated
+            val oldW = w
+            w = h
+            h = oldW
+            decodeLuma(current, w, h)?.let { return it }
+        }
+        return null
     }
 
     /**

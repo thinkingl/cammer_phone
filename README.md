@@ -54,6 +54,26 @@ adb -s 192.168.88.240:5555 shell am start -n top.lizhixing.cammerphone/.MainActi
 ./gradlew :app:testDebugUnitTest
 ```
 
+### 签名发布 APK
+
+发布签名配置读取本地的 `android/keystore.properties` 和 `android/keystore/cammerphone-release.jks`（均已加入 `.gitignore`，**不要提交或丢失**：后续升级必须使用同一签名密钥）：
+
+```bash
+cd android
+./gradlew --no-daemon :app:assembleRelease
+mkdir -p ../dist
+cp app/build/outputs/apk/release/app-release.apk ../dist/CammerPhone-0.1.0-release.apk
+```
+
+校验与部署：
+
+```bash
+$ANDROID_HOME/build-tools/36.0.0/apksigner verify --verbose --print-certs dist/CammerPhone-*-release.apk
+$ANDROID_HOME/build-tools/36.0.0/aapt dump badging dist/CammerPhone-*-release.apk | head -5
+```
+
+> 发布包使用独立发布密钥签名，与本地 `app-debug.apk`（Android debug keystore）签名不同；已安装 debug 版的设备需先卸载或清除旧签名包才能覆盖安装 release 版。
+
 包名：`top.lizhixing.cammerphone`。
 
 > 小米 MIX（Android 8）首次安装需要在开发者选项里打开「USB 安装」，安装时在手机上点「继续安装」。

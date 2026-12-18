@@ -14,3 +14,7 @@ app/build/
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Local release signing secrets
+keystore/
+keystore.properties
